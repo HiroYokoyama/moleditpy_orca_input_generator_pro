@@ -217,7 +217,7 @@ The plugin generates the correct `%geom Constraints ... end` and `%geom Scan ...
 ## Installation
 
 1. Ensure MoleditPy is installed.
-2. Download the plugin from the [MoleditPy Plugin Explorer](https://hiroyokoyama.github.io/moleditpy-plugins/explorer/?q=ORCA+Input+Generator+Pro) into your MoleditPy plugins directory.
+2. Download the plugin from the [MoleditPy Plugin Explorer](https://hiroyokoyama.github.io/moleditpy-plugins/explorer/?n=ORCA+Input+Generator+Pro) into your MoleditPy plugins directory.
 3. Restart MoleditPy — **ORCA Input Generator Pro** will appear in the Plugins menu.
 
 ---

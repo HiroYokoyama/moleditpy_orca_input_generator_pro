@@ -1,0 +1,254 @@
+# Changelog
+
+Compiled from the GitHub release notes, pull requests and git history. Dates
+are those of the GitHub releases.
+
+Bugs that produced wrong results without any visible error are marked
+**Wrong results**, with the versions they affected and what to redo. Several
+of them looked plausible on screen, so files and figures made with an affected
+version are worth checking.
+
+## 4.2.0 — 2026-11-14
+
+- L-OptH (hydrogen-only optimisation with the L-BFGS optimiser) added to the keyword search catalog. It has no control of its own and is written to the route as typed.
+- The keyword set the generator writes was verified by running ORCA 6.1.1: OptH, ma-def2-QZVP, M062X, M06L, LC-PBE, the Pople names with the comma, TRAH, NoCOSX and the %elprop/%eprnmr block forms are accepted as written. Only ORCA 6.1.1 was run; older versions may accept some of what 6.1 refuses.
+
+## 4.1.9 — 2026-11-14
+
+- ma-def2-QZVP is back in the basis-set catalog. It exists in ORCA and was mistakenly removed in 4.1.6, so inputs that should have used it could not select it in 4.1.6 to 4.1.8.
+- The standalone COSX checkbox is removed. COSX is not a route keyword on its own (NoCOSX is the switch), so a route built with it was one ORCA would not accept as written.
+
+## 4.1.8 — 2026-11-14
+
+- Optimize H Only writes the OptH keyword again. In 4.1.6 and 4.1.7 it wrote Opt with `%geom optimizehydrogens true` instead, on the reading that ORCA had no OptH keyword; the ORCA 6.1.1 check showed ORCA accepts OptH itself, although the 6.1 manual documents only L-OptH.
+
+## 4.1.7 — 2026-11-14
+
+- ALPB solvation now offers only the solvents ORCA actually has for ALPB. The list previously included solvents an ALPB run cannot use, so a generated input could name a solvent ORCA would refuse.
+
+## 4.1.6 — 2026-11-14
+
+- **Wrong results**, all versions before 4.1.6: properties that ORCA takes only as blocks were written as simple route keywords ORCA does not have. Raman and polarizability are now written as `%elprop`, hyperpolarizability likewise, and the g-tensor and zero-field splitting as `%eprnmr`. A route saved by an older version loads into the corrected form; a removed keyword with no replacement stays in the route as typed.
+- Keyword audit against ORCA 6.1: the rest of the simple keywords the builder writes were checked the same way, and the audit is recorded in docs/INPUT_AUDIT.md.
+
+## 4.1.5 — 2026-10-30
+
+- The mouse wheel scrolls the settings dialogs again instead of changing the control under the pointer.
+
+## 4.1.4 — 2026-10-26
+
+- The Load Input button sits at the preview's top right, outside the preview box, instead of overlapping it.
+
+## 4.1.3 — 2026-10-25
+
+- Generated charge/multiplicity and resource settings are preserved across project save and reopen.
+- Complex imported and edited input stays authoritative without replacing the project's molecule.
+- Automatic file references chosen by Save As are preserved across regeneration and project reopening, and external XYZ filenames are kept in the project settings.
+- Extreme numeric input is retained as text instead of overflowing the Qt or RDKit integer fields.
+- Unsaved input editors from before a document reset are isolated from the new project state.
+- Input files are written through staging, so a failed export leaves the existing file intact.
+
+## 4.1.2 — 2026-10-24
+
+- **Wrong results**: scientific input semantics are preserved across generation and reload. Details of an input the generator did not fully model could be altered when the input was regenerated or the project reopened, so the calculation that ran was not quite the one on screen.
+- Zenodo archiving: native Zenodo drafts are preserved and a failed archive resumes the existing draft instead of starting over.
+
+## 4.1.1 — 2026-10-23
+
+- `.inp` files are registered for opening in MoleditPy and for drag and drop onto the main window.
+- The original input text is preserved while conditions are recovered and the molecular structure displayed; formats are validated before opening.
+- A cancelled or failed load no longer changes the current host file name.
+
+## 4.1.0 — 2026-10-23
+
+- Existing ORCA input files can be loaded from **Load Input File...** or **File > Import > ORCA Input...**, including when no molecule is loaded.
+- Supported Cartesian and Z-matrix structures are displayed, and Job 1's resources, keywords, charge and multiplicity are recovered. External XYZ paths are relative to the input file. Additional jobs and unsupported commands remain in the original text.
+- Imported or directly edited preview text is authoritative and is preserved through project save/reopen in a single optional `input_text` field. Redundant full text is not stored for normal generated previews, reverted edits, or right after **Reset/Refresh Preview**.
+- **Recover Conditions from Text** refreshes the recovered fields and geometry; **Reset/Refresh Preview** explicitly switches back to form-based generation.
+- Loading never writes the source input; explicit saves preserve the authoritative text and filenames.
+
+## 4.0.0 — 2026-10-19
+
+- Migrated to PySide6 for MoleditPy 5; supported MoleditPy versions are declared as 5.0.0 through 5.x.
+- First-party code is licensed LGPL-3.0-or-later.
+
+## 3.10.0 — 2026-09-24
+
+- **Wrong results**, all versions before 3.10.0: rebuilding a route in the Keyword Builder dropped keywords and block lines it had no control for (among them D3, UKS, DefGrid3, RIJK, gCP, auxiliary bases, %moinp without MORead, %scf MaxIter and unmanaged blocks), and reopening the builder could resurrect keywords the user had deleted. The rebuilt route is now compared with the original and everything unmanaged is carried through verbatim.
+- **Wrong results**, all versions before 3.10.0: a %tddft block without a TDA line was rewritten as "TDA false", where ORCA's own default is TDA on. The block now keeps ORCA's default.
+- **Wrong results**, all versions before 3.10.0: a second job's `* xyzfile` default used the molecule's file name, so Job 2 read the starting structure. It now follows the saved .inp name, which is what ORCA writes Job 1's geometry to.
+- Block consolidation reads % blocks the way ORCA does, through a new shared orca_blocks module: single-line directives (%base, %pointcharges, %compound, %id) have no `end`, known sub-blocks close on their own `end` whatever the indentation, and a `*` line inside a block is no longer taken as the coordinate section.
+- Charge/multiplicity: ghost atoms are excluded from the parity check, and charge and multiplicity are recomputed when the molecule is edited while the dialog is open.
+- Zenodo archiving no longer invents an "updated" date.
+
+## 3.9.2 — 2026-09-24
+
+- Plugin metadata aligned with the registry. No change to generated input.
+
+## 3.9.1 — 2026-09-22
+
+- Documentation: MoleditPy compatibility badge added to the README. No change to generated input.
+
+## 3.9.0 — 2026-09-16
+
+- The per-species basis treatment first offered for ghost atoms in 3.8.0 is extended to every atom species.
+
+## 3.8.0 — 2026-09-16
+
+- Each ghost symbol can choose its basis treatment. The bulk buttons are dropped from the Ghost Atoms box.
+
+## 3.7.1 — 2026-08-19
+
+- Escape asks before throwing away an edited input.
+
+## 3.7.0 — 2026-08-19
+
+- The Job Manager relay tag used by Submit to Cluster is configurable.
+- Keyword Search tab: fixed desync bugs between the search results and the route being built.
+
+## 3.6.1 — 2026-08-16
+
+- Keyword Search: fixed the apply mappings and the filter, so a found keyword is written to the route in the form the catalog specifies.
+
+## 3.6.0 — 2026-08-16
+
+- New keyword Search tab: search the ORCA keyword catalog and apply entries to the route being built.
+- Zenodo archiving: a retry survives a draft left behind by a failed run, and legacy licence ids are normalised before they are sent to Zenodo.
+
+## 3.5.0 — 2026-08-06
+
+- Optional "Submit to Cluster..." handoff: send the generated job to Job Manager.
+- Releases are archived to Zenodo automatically when a release is published.
+
+## 3.4.4 — 2026-07-30
+
+- Z-matrix generation prefers non-collinear dihedral references, avoiding degenerate Z-matrices for near-linear arrangements.
+
+## 3.4.3 — 2026-07-22
+
+- Fixed a fatal crash in the syntax highlighter under PyQt6 (an unscoped enum), and a bug that could leave the preview blank.
+
+## 3.4.2 — 2026-07-11
+
+- Bug fixes ported from the Gaussian Input Generator Pro audit, a guard against a missing numpy, and coord_format presets.
+
+## 3.4.1 — 2026-07-11
+
+- Tabs reordered to put Job Type first.
+
+## 3.4.0 — 2026-07-09
+
+- **Wrong results**: %moinp could corrupt the generated input when % blocks were consolidated, so an input asking ORCA to read orbitals from a file did not always say so by the time it was written. Fixed.
+- A document reset is deferred when closing the dialog is cancelled, instead of resetting under a dialog that stayed open.
+
+## 3.3.4 — 2026-07-04
+
+- The release package includes the README and LICENSE; mojibake in the README is fixed. No change to generated input.
+
+## 3.3.3 — 2026-06-25
+
+- NEB sub-panel with 10 variants, and xyzfile / no-coordinate input formats.
+
+## 3.3.2 — 2026-06-25
+
+- **Wrong results**: MOREAD was written on the route line. ORCA takes the orbitals file through the %moinp directive, so an input built with MOREAD did not read the file it named. It is written as %moinp now.
+
+## 3.3.1 — 2026-06-25
+
+- The Advanced tab is scrollable.
+
+## 3.3.0 — 2026-06-25
+
+- Expanded ORCA coverage: EnGrad, NumGrad and ESD job types, SlowConv, and properties; a %neb block template that is inserted automatically when a NEB job is chosen.
+- Block templates: SCF guess, COSX, RI-SOMF(1X), KeepDens/KeepInts, %dft and %frag, with inline comments explaining each.
+- BS-DFT, FOD, UNO/SOMO, OptRot, print level, NumHess and a %mp2 block.
+- %pal and %maxcore are removed from the block insert menu; they are managed by the resource settings instead.
+
+## 3.2.0 — 2026-06-25
+
+- New job types: GOAT, NEB-CI, NEB-TS and MD, with a %md block template.
+- New methods: EOM-CCSD, STEOM-CCSD and ROCIS.
+- Second job ($new_job) support.
+- Document state: the dialog shows the document title and a dirty flag, saves with Ctrl+S, and prompts on close when there are unsaved changes.
+- Keyword corrections verified against ORCA's documentation: NoFinalGrid removed, ALPB guarded to the xTB methods it belongs to, the TDDFT tab guarded, the ROCIS block and CASSCF nroots corrected, and new functionals added. Dispersion is no longer offered for 3c and semi-empirical methods, where it does not apply.
+
+## 3.1.0 — 2026-06-24
+
+- Internal cleanup to align with the current plugin API. No change to generated input.
+
+## 3.0.0 — 2026-06-20
+
+- The dialog lifecycle uses the host's register_window/get_window API instead of injecting the dialog into the main window, and the supported MoleditPy version is declared.
+- Contributing guide, code of conduct, security policy and issue templates added; releases are made through a GitHub Actions workflow from this version on.
+
+## 2.4.5 — 2026-05-26
+
+- 3D selection labels: the plugin's mixins implement the label display themselves, so the labels for atoms picked in the 3D view appear reliably.
+
+## 2.4.4 — 2026-05-26
+
+- 3D selection labels are routed through the plugin's mixin implementation.
+
+## 2.4.3 — 2026-04-23
+
+- Fixed a Def2/JK substring-matching bug in keyword handling, the default coordinate format not matching the combo box, and three bugs in the Keyword Builder.
+
+## 2.4.2 — 2026-04-23
+
+- Fixed a launch bug, and generated filenames gain an automatic suffix.
+
+## 2.4.1 — 2026-04-23
+
+- **Wrong results**: the invalid `Singlets` keyword is no longer written into the %tddft block. ORCA does not take it there, so TD-DFT inputs built with it were not the inputs they appeared to be.
+
+## 2.4.0 — 2026-04-18
+
+- Unsaved-changes guard: editing the input marks the project modified, and a project file is not saved on the plugin's behalf until the dialog or its settings have been used. Document reset is handled in full.
+
+## 2.3.1 — 2026-04-15
+
+- Templates no longer save charge or multiplicity, so a template cannot silently impose them on the next molecule.
+
+## 2.3.0 — 2026-04-15
+
+- New OptH job type (optimise hydrogens only).
+- Fixed Opt/Freq keyword generation bugs.
+- Automatic core detection uses physical cores and copes with psutil returning None.
+- A test suite and GitHub CI are added.
+
+## 2.2.1 — 2026-04-12
+
+- Special atom labels from the XYZ Editor plugin (a unique name per atom, like "C:") are supported in both XYZ and Z-matrix output.
+
+## 2.2.0 — 2026-04-11
+
+- Internal hardening: missing attributes are guarded and silenced exceptions are logged instead. No change to generated input.
+
+## 2.1.1 — 2026-04-06
+
+- Current-file name detection simplified: unreliable fallback lookups were removed.
+
+## 2.1.0 — 2026-04-04
+
+- Relaxed surface scans generate an Opt route with a %geom Scan block instead of appending a Scan keyword to the route, which is the form ORCA expects; the constraint table's scan toggles were reworked with it.
+
+## 2.0.0 — 2026-04-02
+
+- Updated for MoleditPy 3.0.0.
+
+## 1.0.3 — 2026-03-21
+
+- Improved ORCA block spacing and nested block parsing in the generated input.
+
+## 1.0.2 — 2026-03-21
+
+- Fixed 3D atom selection in the Keyword Builder, which referenced the wrong tab widget.
+
+## 1.0.1 — 2026-03-21
+
+- Keyword generation cleaned up: redundant Opt and TightOpt keywords are pruned, duplicate keywords across merged % blocks (MaxIter, NRoots and others) are removed, and all % blocks are merged into one. TightOpt is the default optimisation convergence and is persisted.
+- The Properties tab is renamed to Advanced and moved last; keyword syntax highlighting uses dark red.
+
+## 1.0.0 — 2026-03-21
+
+- First release. ORCA input generation with a live preview, a Keyword Builder with interactive constraints and scans built by picking atoms in the 3D view, presets that include charge and multiplicity, and the setup persisted in .pmeprj project files.

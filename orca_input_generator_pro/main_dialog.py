@@ -959,6 +959,26 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         self._refresh_oniom_display()
         self.update_preview()
 
+    def oniom_assign_box(self, atoms, mode, _target="H"):
+        """Box selection from the layer dialog: add the boxed atoms (in
+        molecule mode, their whole molecules) to the QM region."""
+        if getattr(self, "oniom_enable", None) is None or not self.oniom_enable.isChecked():
+            return
+        mol = self._resolve_live_mol()
+        if mol is None or not atoms:
+            return
+        n = mol.GetNumAtoms()
+        atoms = {i for i in atoms if 0 <= i < n}
+        if mode == "molecule":
+            grown = set()
+            for idx in atoms:
+                if idx not in grown:
+                    grown |= oniom.connected_group(mol, idx)
+            atoms = grown
+        self.oniom_qm_atoms = set(self.oniom_qm_atoms) | atoms
+        self._refresh_oniom_display()
+        self.update_preview()
+
     def oniom_apply_pick(self, atom_idx, mode, _target="H"):
         """One pick from the layer dialog (mode "molecule"/"atom")."""
         if getattr(self, "oniom_enable", None) is None or not self.oniom_enable.isChecked():

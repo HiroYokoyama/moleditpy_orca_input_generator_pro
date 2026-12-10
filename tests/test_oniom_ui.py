@@ -201,3 +201,54 @@ class TestOniomPanel(_RealDialogTestCase):
         assert "use NumFreq" in dialog.generate_input_content()
         dialog.keywords_edit.setPlainText("! B3LYP def2-SVP Opt NumFreq")
         assert "use NumFreq" not in dialog.generate_input_content()
+
+    def _fake_view(self, positions):
+        """A host 3D view stand-in whose display projection is (x, y)."""
+        from unittest.mock import MagicMock
+
+        main_window = MagicMock()
+        v3d = main_window.view_3d_manager
+        v3d.atom_positions_3d = positions
+        renderer = v3d.plotter.renderer
+        state = {}
+        renderer.SetWorldPoint.side_effect = lambda x, y, z, w: state.update(p=(x, y))
+        renderer.GetDisplayPoint.side_effect = lambda: (*state["p"], 0.0)
+        return main_window
+
+    def test_box_selection_adds_to_qm_region(self):
+        import types
+
+        mol = _make_two_fragments()
+        n = mol.GetNumAtoms()
+        positions = [(10, 10, 0)] + [(500 + i, 500, 0) for i in range(1, n)]
+        dialog = self.make_dialog(mol=mol)
+        dialog.main_window = self._fake_view(positions)
+        dialog.oniom_enable.setChecked(True)
+        layers = self.open_layers(dialog)
+        layers.mode_combo.setCurrentIndex(1)
+        box = types.SimpleNamespace(viewport=(0, 0, 40, 40))
+        layers.on_rectangle_picked(box)
+        assert dialog.oniom_qm_atoms == {0}
+        layers.on_rectangle_picked(box)
+        assert dialog.oniom_qm_atoms == {0}
+        layers.mode_combo.setCurrentIndex(0)
+        layers.on_rectangle_picked(box)
+        assert dialog.oniom_qm_atoms == oniom_mod.connected_group(mol, 0)
+        layers.on_rectangle_picked(types.SimpleNamespace(viewport=(0, 0, 3, 3)))
+        assert dialog.oniom_qm_atoms == oniom_mod.connected_group(mol, 0)
+
+    def test_box_mode_swaps_picker_and_restores_style(self):
+        mol = _make_two_fragments()
+        dialog = self.make_dialog(mol=mol)
+        dialog.main_window = self._fake_view([(0, 0, 0)] * mol.GetNumAtoms())
+        dialog.oniom_enable.setChecked(True)
+        layers = self.open_layers(dialog)
+        plotter = dialog.main_window.view_3d_manager.plotter
+        original_style = plotter.interactor.GetInteractorStyle.return_value
+        layers.box_btn.setChecked(True)
+        plotter.interactor.removeEventFilter.assert_called_with(layers)
+        plotter.enable_rectangle_picking.assert_called_once()
+        layers.close()
+        assert not layers.box_btn.isChecked()
+        plotter.disable_picking.assert_called()
+        assert plotter.iren.style is original_style

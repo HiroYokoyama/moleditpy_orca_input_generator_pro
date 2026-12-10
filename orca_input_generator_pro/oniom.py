@@ -24,7 +24,9 @@ BUILTIN_QM2_KEYWORDS = (
 
 CUSTOM_QM2_KEYWORD = "QM/QM2"
 
-_QM_TOKEN_RE = re.compile(r"(?i)\bQM/(?:XTB1?|XTB0|GFN-FF|HF-3C|PBEH-3C|R2SCAN-3C|PM3|AM1|QM2)\b")
+_QM_TOKEN_RE = re.compile(
+    r"(?i)\bQM/(?:XTB1?|XTB0|GFN-FF|HF-3C|PBEH-3C|R2SCAN-3C|PM3|AM1|QM2)\b"
+)
 _QMMM_BLOCK_RE = re.compile(
     r"(?is)%qmmm\b(.*?)(?:^\s*end\s*$|\bEND\s+END\b)", re.MULTILINE
 )
@@ -50,28 +52,42 @@ def connected_group(mol, start):
     return visited
 
 
-def apply_pick(selection, mol, atom_idx, mode, additive):
+def apply_pick(selection, mol, atom_idx, mode):
     """Return the new QM-region selection after one atom pick.
 
-    Molecule mode picks the whole connected component of the clicked
-    atom: a plain pick replaces the selection, an additive pick
-    (Shift+click) unions the component in. Atom mode toggles the
-    single clicked atom, so a multi-atom region is built click by
-    click (the host's Move Selected Atoms behaviour).
+    Mirrors the host's own 3D selection dialogs, so a click means the
+    same thing here as there:
+
+    - molecule mode (Move Group): the click toggles the clicked atom's
+      whole connected component -- added when any of it is unselected,
+      removed when all of it is already selected. Selections accumulate,
+      so several molecules (a solute plus solvent shell) are built up
+      click by click.
+    - atom mode (Move Selected Atoms): the click toggles that one atom.
     """
     current = set(selection)
     if mode == "molecule":
         group = connected_group(mol, atom_idx)
         if not group:
             return current
-        if additive:
-            return current | group
-        return group
+        if group <= current:
+            return current - group
+        return current | group
+    if mol is not None and not 0 <= atom_idx < mol.GetNumAtoms():
+        return current
     if atom_idx in current:
         current.discard(atom_idx)
     else:
         current.add(atom_idx)
     return current
+
+
+def region_formal_charge(mol, atoms):
+    """Sum of the RDKit formal charges of *atoms* (a QM-region hint)."""
+    if mol is None:
+        return 0
+    n = mol.GetNumAtoms()
+    return sum(mol.GetAtomWithIdx(i).GetFormalCharge() for i in atoms if 0 <= i < n)
 
 
 def boundary_bonds(mol, qm_atoms):

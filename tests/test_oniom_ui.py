@@ -65,21 +65,56 @@ class TestOniomPanel(_RealDialogTestCase):
         mol = _make_two_fragments()
         dialog = self.make_dialog(mol=mol)
         dialog.oniom_enable.setChecked(True)
-        dialog._pick_additive = False
         dialog.on_atom_picked(0)
         group = oniom_mod.connected_group(mol, 0)
         assert dialog.oniom_qm_atoms == group
         other = next(i for i in range(mol.GetNumAtoms()) if i not in group)
-        dialog._pick_additive = True
         dialog.on_atom_picked(other)
         assert dialog.oniom_qm_atoms == group | oniom_mod.connected_group(mol, other)
+        dialog.on_atom_picked(0)
+        assert dialog.oniom_qm_atoms == oniom_mod.connected_group(mol, other)
         dialog.oniom_mode_atom.setChecked(True)
-        dialog._pick_additive = False
         dialog.oniom_atoms_edit.setText("0-1")
         dialog.on_atom_picked(2)
         assert dialog.oniom_qm_atoms == {0, 1, 2}
         dialog.on_atom_picked(2)
         assert dialog.oniom_qm_atoms == {0, 1}
+
+    def test_picking_mixin_eventfilter_is_used(self):
+        # QDialog must not shadow the mixin's eventFilter, or 3D clicks
+        # never reach on_atom_picked.
+        cls = type(self.make_dialog(mol=_make_two_fragments()))
+        assert cls.eventFilter is main_dialog_mod.Dialog3DPickingMixin.eventFilter
+
+    def test_empty_click_keeps_region(self):
+        dialog = self.make_dialog(mol=_make_two_fragments())
+        dialog.oniom_enable.setChecked(True)
+        dialog.oniom_atoms_edit.setText("0-1")
+        dialog.clear_selection()
+        assert dialog.oniom_qm_atoms == {0, 1}
+
+    def test_enable_seeds_whole_system_totals(self):
+        dialog = self.make_dialog(mol=_make_two_fragments())
+        dialog.charge_spin.setValue(-1)
+        dialog.mult_spin.setValue(2)
+        dialog.oniom_enable.setChecked(True)
+        assert dialog.oniom_total_charge_spin.value() == -1
+        assert dialog.oniom_total_mult_spin.value() == 2
+
+    def test_out_of_range_atoms_are_not_written(self):
+        mol = _make_two_fragments()
+        dialog = self.make_dialog(mol=mol)
+        dialog.oniom_enable.setChecked(True)
+        dialog.oniom_atoms_edit.setText(f"0, {mol.GetNumAtoms() + 5}")
+        content = dialog.generate_input_content()
+        assert "QMATOMS {0} END" in content
+
+    def test_enabled_without_atoms_warns(self):
+        dialog = self.make_dialog(mol=_make_two_fragments())
+        dialog.oniom_enable.setChecked(True)
+        content = dialog.generate_input_content()
+        assert "%qmmm" not in content
+        assert "no QM atoms are selected" in content
 
     def test_parse_recovers_oniom_settings(self):
         mol = _make_two_fragments()
@@ -94,3 +129,12 @@ class TestOniomPanel(_RealDialogTestCase):
         assert settings["oniom_qm2"] == "QM/XTB"
         assert settings["oniom_total_charge"] == 1
         assert "%qmmm" not in settings["adv"]
+
+    def test_analytic_freq_warns_numfreq_does_not(self):
+        dialog = self.make_dialog(mol=_make_two_fragments())
+        dialog.oniom_enable.setChecked(True)
+        dialog.oniom_atoms_edit.setText("0-1")
+        dialog.keywords_edit.setPlainText("! B3LYP def2-SVP Opt Freq")
+        assert "use NumFreq" in dialog.generate_input_content()
+        dialog.keywords_edit.setPlainText("! B3LYP def2-SVP Opt NumFreq")
+        assert "use NumFreq" not in dialog.generate_input_content()

@@ -3,9 +3,7 @@
 import os
 import sys
 
-sys.path.insert(
-    0, os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
-)
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(__file__), "..")))
 
 # Sibling test modules replace sys.modules["rdkit*"] with mocks at import
 # time; conftest stashed the genuine modules under "<name>__real".
@@ -53,26 +51,36 @@ def test_connected_group_invalid_start():
     assert oniom.connected_group(None, 0) == set()
 
 
-def test_apply_pick_molecule_mode_replaces_and_adds():
+def test_apply_pick_molecule_mode_toggles_groups_like_move_group():
     mol = _mol("CC.O")
-    first = oniom.apply_pick(set(), mol, 0, "molecule", additive=False)
-    assert first == oniom.connected_group(mol, 0)
-    water = oniom.connected_group(mol, len(first) + 1) or oniom.connected_group(
-        mol, mol.GetNumAtoms() - 1
-    )
-    both = oniom.apply_pick(first, mol, mol.GetNumAtoms() - 1, "molecule", additive=True)
-    assert first < both
-    assert water <= both
-    replaced = oniom.apply_pick(both, mol, 0, "molecule", additive=False)
-    assert replaced == first
+    ethane = oniom.connected_group(mol, 0)
+    water = oniom.connected_group(mol, mol.GetNumAtoms() - 1)
+    first = oniom.apply_pick(set(), mol, 0, "molecule")
+    assert first == ethane
+    # A second molecule accumulates rather than replacing the first.
+    both = oniom.apply_pick(first, mol, mol.GetNumAtoms() - 1, "molecule")
+    assert both == ethane | water
+    # Clicking a fully selected molecule removes it again.
+    assert oniom.apply_pick(both, mol, 0, "molecule") == water
+    # A partly selected molecule is completed, not removed.
+    assert oniom.apply_pick({0}, mol, 1, "molecule") == ethane
 
 
 def test_apply_pick_atom_mode_toggles():
     mol = _mol("CCC")
-    assert oniom.apply_pick(set(), mol, 1, "atom", additive=False) == {1}
-    assert oniom.apply_pick({1}, mol, 2, "atom", additive=False) == {1, 2}
-    assert oniom.apply_pick({1, 2}, mol, 2, "atom", additive=False) == {1}
-    assert oniom.apply_pick({1}, mol, 1, "atom", additive=True) == set()
+    assert oniom.apply_pick(set(), mol, 1, "atom") == {1}
+    assert oniom.apply_pick({1}, mol, 2, "atom") == {1, 2}
+    assert oniom.apply_pick({1, 2}, mol, 2, "atom") == {1}
+    assert oniom.apply_pick({1}, mol, 99, "atom") == {1}
+
+
+def test_region_formal_charge():
+    mol = _mol("C[NH3+].[Cl-]")
+    n_idx = next(a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() == "N")
+    cl_idx = next(a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() == "Cl")
+    assert oniom.region_formal_charge(mol, {0, n_idx}) == 1
+    assert oniom.region_formal_charge(mol, {n_idx, cl_idx}) == 0
+    assert oniom.region_formal_charge(mol, {999}) == 0
 
 
 def test_format_qmatoms_coalesces_runs():

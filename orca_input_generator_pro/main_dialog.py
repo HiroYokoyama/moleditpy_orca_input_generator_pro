@@ -134,7 +134,7 @@ _ATOM_TOOLTIP = (
 )
 
 
-class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
+class OrcaSetupDialogPro(Dialog3DPickingMixin, QDialog, InputLoadingMixin):
     INPUT_KIND = "orca"
     """
     ORCA Input Generator Pro
@@ -150,7 +150,10 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
         get_molecule=None,
         display_molecule=None,
     ):
-        super().__init__(parent)
+        # The picking mixin precedes QDialog in the bases so that its
+        # eventFilter is the one Qt calls; it takes no parent, so the two
+        # initialisers are called explicitly.
+        QDialog.__init__(self, parent)
         Dialog3DPickingMixin.__init__(self)
         self.main_window = parent
         self.oniom_qm_atoms = set()
@@ -308,6 +311,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
             "Charge/Mult above then describe the QM region; the whole-system "
             "values are written as Charge_Total / Mult_Total."
         )
+        self.oniom_enable.toggled.connect(self._on_oniom_enable_toggled)
         self.oniom_enable.toggled.connect(self._sync_oniom_ui)
         self.oniom_enable.toggled.connect(self.update_preview)
         oniom_layout.addWidget(self.oniom_enable)
@@ -358,11 +362,13 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
         mode_row.addWidget(QLabel("Pick mode:"))
         self.oniom_mode_molecule = QRadioButton("Molecule")
         self.oniom_mode_molecule.setToolTip(
-            "Clicking an atom selects its whole connected molecule."
+            "Clicking an atom adds its whole connected molecule to the QM "
+            "region, or removes it when it is already in (as in Move Group)."
         )
         self.oniom_mode_atom = QRadioButton("Atom")
         self.oniom_mode_atom.setToolTip(
-            "Clicking an atom toggles that single atom."
+            "Clicking an atom adds or removes that single atom "
+            "(as in Move Selected Atoms)."
         )
         self.oniom_mode_molecule.setChecked(True)
         mode_row.addWidget(self.oniom_mode_molecule)
@@ -370,8 +376,8 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
         self.oniom_pick_btn = QPushButton("Pick QM Atoms")
         self.oniom_pick_btn.setCheckable(True)
         self.oniom_pick_btn.setToolTip(
-            "Click atoms in the 3D view to assign the QM region. "
-            "Shift+click adds to the selection."
+            "Click atoms in the 3D view to add them to the QM region; "
+            "clicking a selected one removes it again."
         )
         self.oniom_pick_btn.toggled.connect(self._sync_oniom_ui)
         mode_row.addWidget(self.oniom_pick_btn)
@@ -383,7 +389,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
 
         self.oniom_atoms_edit = QLineEdit()
         self.oniom_atoms_edit.setPlaceholderText(
-            "QM atom indices (0-based), e.g. 0-3, 6, 12-15"
+            "QM atom indices (0-based, as in QMATOMS), e.g. 0-3, 6, 12-15"
         )
         self.oniom_atoms_edit.textChanged.connect(self._on_oniom_atoms_edited)
         oniom_inner.addWidget(self.oniom_atoms_edit)
@@ -741,23 +747,51 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
     # ONIOM (QM/QM2)
     # ------------------------------------------------------------------
 
+    def _on_oniom_enable_toggled(self, checked):
+        """Seed the whole-system charge/mult from the main spins the first
+        time ONIOM is switched on: those spins hold the auto-detected
+        values for the whole molecule, which with ONIOM become
+        Charge_Total / Mult_Total while the main spins describe the QM
+        region."""
+        if not checked or getattr(self, "_oniom_totals_seeded", False):
+            return
+        if getattr(self, "_restoring_oniom", False):
+            return
+        self._oniom_totals_seeded = True
+        self.oniom_total_charge_spin.setValue(self.charge_spin.value())
+        self.oniom_total_mult_spin.setValue(self.mult_spin.value())
+
     def _sync_oniom_ui(self):
         enabled = self.oniom_enable.isChecked()
         self.oniom_container.setVisible(enabled)
         custom = self.oniom_qm2_combo.currentText() == oniom.CUSTOM_QM2_KEYWORD
         self.oniom_custom_row.setVisible(custom)
+        if not enabled and self.oniom_pick_btn.isChecked():
+            # Unchecking re-enters here through the toggled signal.
+            self.oniom_pick_btn.setChecked(False)
+            return
         picking = enabled and self.oniom_pick_btn.isChecked()
         if picking and not self.picking_enabled:
+            self._resolve_live_mol()
             self.enable_picking()
         elif not picking and self.picking_enabled:
             self.disable_picking()
         self._refresh_oniom_display()
 
+    def _oniom_atoms_in_range(self):
+        """QM atoms that exist in the current molecule (indices typed by
+        hand, or kept from an edit that removed atoms, may not)."""
+        mol = self._resolve_live_mol()
+        if mol is None:
+            return set()
+        n = mol.GetNumAtoms()
+        return {i for i in self.oniom_qm_atoms if 0 <= i < n}
+
     def _oniom_active(self):
         return (
             getattr(self, "oniom_enable", None) is not None
             and self.oniom_enable.isChecked()
-            and bool(self.oniom_qm_atoms)
+            and bool(self._oniom_atoms_in_range())
         )
 
     def _refresh_oniom_display(self):
@@ -768,27 +802,44 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
             f"{start}-{end}" if start != end else str(start)
             for start, end in _index_runs(atoms)
         )
-        blocker = QSignalBlocker(self.oniom_atoms_edit)
-        self.oniom_atoms_edit.setText(text)
-        del blocker
+        if not self.oniom_atoms_edit.hasFocus():
+            blocker = QSignalBlocker(self.oniom_atoms_edit)
+            self.oniom_atoms_edit.setText(text)
+            del blocker
         mol = self._resolve_live_mol()
         total = mol.GetNumAtoms() if mol is not None else 0
+        valid = sorted(self._oniom_atoms_in_range())
+        if self.picking_enabled:
+            if valid:
+                self.show_atom_labels_for(
+                    [(idx, "QM") for idx in valid], color="yellow"
+                )
+            else:
+                self.clear_selection_labels()
         if not atoms:
             self.oniom_summary_label.setText(
-                "No QM atoms selected; all atoms are QM2."
+                "No QM atoms selected; ONIOM is not written until the QM "
+                "region has at least one atom."
             )
             return
-        summary = f"QM region: {len(atoms)} of {total} atoms."
-        if mol is not None:
-            crossing = oniom.boundary_bonds(mol, self.oniom_qm_atoms)
-            if crossing:
-                pairs = ", ".join(f"{i + 1}-{j + 1}" for i, j in crossing)
-                summary += f" Boundary bonds (1-based): {pairs}."
-        self.oniom_summary_label.setText(summary)
-        if self.picking_enabled:
-            self.show_atom_labels_for(
-                [(idx, "QM") for idx in atoms], color="yellow"
+        summary = f"QM region: {len(valid)} of {total} atoms."
+        dropped = len(atoms) - len(valid)
+        if dropped:
+            summary += (
+                f" {dropped} index(es) beyond the molecule's {total} atoms "
+                "are ignored."
             )
+        if mol is not None and valid:
+            crossing = oniom.boundary_bonds(mol, valid)
+            if crossing:
+                pairs = ", ".join(f"{i}-{j}" for i, j in crossing)
+                summary += f" Boundary bonds (0-based): {pairs}."
+            summary += (
+                " Formal charge of the QM atoms: "
+                f"{oniom.region_formal_charge(mol, valid):+d} "
+                "(the Charge above is the QM region's)."
+            )
+        self.oniom_summary_label.setText(summary)
 
     def _on_oniom_atoms_edited(self, text):
         atoms = set()
@@ -804,7 +855,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
                     atoms.add(int(part))
         except ValueError:
             return
-        self.oniom_qm_atoms = atoms
+        self.oniom_qm_atoms = {i for i in atoms if i >= 0}
         self._refresh_oniom_display()
         self.update_preview()
 
@@ -821,18 +872,25 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
             return
         mode = "molecule" if self.oniom_mode_molecule.isChecked() else "atom"
         self.oniom_qm_atoms = oniom.apply_pick(
-            self.oniom_qm_atoms,
-            mol,
-            atom_idx,
-            mode,
-            additive=bool(getattr(self, "_pick_additive", False)),
+            self.oniom_qm_atoms, mol, atom_idx, mode
         )
         self._refresh_oniom_display()
         self.update_preview()
 
+    def clear_selection(self):
+        """A click on empty space in the 3D view (the picking mixin calls
+        this). Like the host's Move Group dialog, it keeps the QM region:
+        only the Clear button empties it."""
+
     def _apply_oniom_settings(self, p):
         if "oniom_enabled" in p:
-            self.oniom_enable.setChecked(bool(p["oniom_enabled"]))
+            self._restoring_oniom = True
+            try:
+                self.oniom_enable.setChecked(bool(p["oniom_enabled"]))
+            finally:
+                self._restoring_oniom = False
+            if "oniom_total_charge" in p or "oniom_total_mult" in p:
+                self._oniom_totals_seeded = True
         if p.get("oniom_qm2"):
             self.oniom_qm2_combo.setCurrentText(p["oniom_qm2"])
         if "oniom_custom_method" in p:
@@ -844,7 +902,13 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
         if "oniom_total_mult" in p:
             self._restore_spin_value(self.oniom_total_mult_spin, p["oniom_total_mult"])
         if "oniom_qm_atoms" in p:
-            self.oniom_qm_atoms = {int(i) for i in p["oniom_qm_atoms"]}
+            restored = set()
+            for value in p["oniom_qm_atoms"] or []:
+                try:
+                    restored.add(int(value))
+                except (TypeError, ValueError):
+                    continue
+            self.oniom_qm_atoms = {i for i in restored if i >= 0}
         self._sync_oniom_ui()
 
     def _auto_fill_second_job_xyz(self):
@@ -1478,6 +1542,9 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
 
     def open_keyword_builder(self):
         self._resolve_live_mol()
+        # The builder picks atoms in the same 3D view (constraints, scans);
+        # two pickers on one view would both act on every click.
+        self._stop_oniom_picking()
         # Pass mol and main_window (self.parent()) for picking
         if (
             getattr(self, "builder_dialog", None) is not None
@@ -1933,8 +2000,23 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
         # 2. KeywordsLine (!)
         kw = self.keywords_edit.toPlainText().strip()
         oniom_on = self._oniom_active()
+        oniom_atoms = self._oniom_atoms_in_range() if oniom_on else set()
+        if (
+            not oniom_on
+            and getattr(self, "oniom_enable", None) is not None
+            and self.oniom_enable.isChecked()
+        ):
+            content.append(
+                "# WARNING: ONIOM is enabled but no QM atoms are selected; "
+                "this is a plain single-layer input."
+            )
         if oniom_on:
             kw = oniom.apply_qm_keyword(kw, self.oniom_qm2_combo.currentText())
+            if re.search(r"(?i)(?<![\w-])Freq\b", kw):
+                content.append(
+                    "# WARNING: ONIOM has no analytic Hessian; use NumFreq "
+                    "instead of Freq."
+                )
         if kw:
             if not kw.startswith("!"):
                 kw = "! " + kw
@@ -1947,7 +2029,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
             if self.oniom_qm2_combo.currentText() == oniom.CUSTOM_QM2_KEYWORD:
                 custom = self.oniom_custom_edit.text()
             block = oniom.build_qmmm_block(
-                self.oniom_qm_atoms,
+                oniom_atoms,
                 custom_method=custom,
                 charge_total=self.oniom_total_charge_spin.value(),
                 mult_total=self.oniom_total_mult_spin.value(),
@@ -2443,6 +2525,15 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
             return not self._is_modified()  # False when the save failed
         return reply != QMessageBox.StandardButton.Cancel
 
+    def _stop_oniom_picking(self):
+        """Detach the ONIOM picker from the host's 3D view and remove its
+        labels; a filter left installed would outlive the dialog."""
+        btn = getattr(self, "oniom_pick_btn", None)
+        if btn is not None and btn.isChecked():
+            btn.setChecked(False)
+        if getattr(self, "picking_enabled", False):
+            self.disable_picking()
+
     def _close_builder(self):
         if getattr(self, "builder_dialog", None) is not None and self.builder_dialog:
             self.builder_dialog.close()
@@ -2454,8 +2545,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
         # After the question, not before: cancelling the close used to leave the
         # builder window already shut behind a dialog that stayed open.
         self._close_builder()
-        if getattr(self, "picking_enabled", False):
-            self.disable_picking()
+        self._stop_oniom_picking()
         # Accepted rather than delegated: QDialog's own closeEvent calls
         # reject(), which now asks the same question again.
         event.accept()
@@ -2512,6 +2602,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin, Dialog3DPickingMixin):
         if not self._confirm_discard():
             return
         self._close_builder()
+        self._stop_oniom_picking()
         super().reject()
 
     def keyPressEvent(self, event):

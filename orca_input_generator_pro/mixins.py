@@ -16,7 +16,6 @@ class Dialog3DPickingMixin:
     def __init__(self):
         self.picking_enabled = False
         self.selection_labels = []
-        self._pick_additive = False
 
     def eventFilter(self, obj, event):
         v3d = getattr(self.main_window, "view_3d_manager", None)
@@ -30,13 +29,6 @@ class Dialog3DPickingMixin:
         ):
             self._mouse_press_pos = event.pos()
             self._mouse_moved = False
-            try:
-                modifiers = event.modifiers()
-            except Exception:
-                modifiers = Qt.KeyboardModifier.NoModifier
-            self._pick_additive = bool(
-                modifiers & Qt.KeyboardModifier.ShiftModifier
-            )
             try:
                 interactor = v3d.plotter.interactor
                 click_pos = interactor.GetEventPosition()

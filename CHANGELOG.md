@@ -8,6 +8,13 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 4.3.0 — 2026-12-10
+
+- ONIOM (QM/QM2): a new panel writes ORCA's two-layer subtractive ONIOM. The QM2 method goes on the `!` line as `QM/XTB`, `QM/HF-3C`, `QM/PM3` and the like, or as `QM/QM2` with a `QM2CUSTOMMETHOD`. The QM region goes into a `%qmmm` block as 0-based `QMATOMS` ranges, with the whole system's `Charge_Total` / `Mult_Total`. Loading such an input restores the panel.
+- The QM region is picked in the 3D view. A click works as in the host's own dialogs: in Molecule mode it adds or removes the clicked atom's whole connected molecule (Move Group), and in Atom mode it adds or removes one atom (Move Selected Atoms). The indices can also be typed. Clicking empty space keeps the selection; Clear empties it.
+- With ONIOM on, the Charge/Mult at the top are the QM region's. The whole-system values are taken from them when ONIOM is first switched on, and the panel shows the formal charge of the selected atoms as a check.
+- The input carries a warning comment when ONIOM is on but no QM atoms are selected, and when the route asks for analytic `Freq` (ONIOM needs `NumFreq`).
+
 ## 4.2.0 — 2026-11-14
 
 - L-OptH (hydrogen-only optimisation with the L-BFGS optimiser) added to the keyword search catalog. It has no control of its own and is written to the route as typed.

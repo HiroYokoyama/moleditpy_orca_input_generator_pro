@@ -343,6 +343,39 @@ def parse_input(text, kind, source_path=""):
         pre = re.sub(r"(?im)^\s*%maxcore\s+\d+[^\n]*", "", pre)
         pre = re.sub(r"(?m)^\s*[!#][^\n]*", "", pre)
         settings.update(adv=pre.strip(), adv_post=post.strip())
+        try:
+            from .oniom import (
+                parse_qmmm_block,
+                qm2_keyword_from_route,
+                strip_qmmm_block,
+            )
+        except ImportError:
+            import importlib.util
+
+            _spec = importlib.util.spec_from_file_location(
+                "oniom_for_standalone_input_loading",
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "oniom.py"),
+            )
+            _oniom = importlib.util.module_from_spec(_spec)
+            _spec.loader.exec_module(_oniom)
+            parse_qmmm_block = _oniom.parse_qmmm_block
+            qm2_keyword_from_route = _oniom.qm2_keyword_from_route
+            strip_qmmm_block = _oniom.strip_qmmm_block
+
+        oniom_parsed = parse_qmmm_block(first)
+        if oniom_parsed is not None:
+            settings["oniom_enabled"] = True
+            settings["oniom_qm_atoms"] = sorted(oniom_parsed["qm_atoms"])
+            settings["oniom_custom_method"] = oniom_parsed["custom_method"]
+            if oniom_parsed["charge_total"] is not None:
+                settings["oniom_total_charge"] = oniom_parsed["charge_total"]
+            if oniom_parsed["mult_total"] is not None:
+                settings["oniom_total_mult"] = oniom_parsed["mult_total"]
+            keyword = qm2_keyword_from_route(settings.get("route", ""))
+            if keyword:
+                settings["oniom_qm2"] = keyword
+            settings["adv"] = strip_qmmm_block(settings["adv"]).strip()
+            settings["adv_post"] = strip_qmmm_block(settings["adv_post"]).strip()
     else:
         jobs = re.split(r"(?im)^\s*--link1--\s*$", text)
         first = jobs[0]

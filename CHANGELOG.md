@@ -8,6 +8,10 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 4.3.2 — 2026-12-10
+
+- **Box selection** in the Assign QM Region dialog, as in the host's Move Selected Atoms. With **Box Selection: ON**, dragging a rectangle in the 3D view adds every atom inside it to the QM region; in Molecule mode it adds their whole molecules. Like the host's, a box only adds. A drag too small to be a box is ignored, so the region is kept. While box mode is on, the click picker is detached so that the press starting a drag is not taken as a click. Turning it off, or closing the dialog, restores the host's interactor style.
+
 ## 4.3.1 — 2026-12-10
 
 - **ONIOM input checked against the ORCA 6.1 manual.** The QM region is now written as one brace group, `QMAtoms {0:1 3:8} end`, the form the manual uses. 4.3.0 wrote several groups (`QMATOMS {0:1} {3:8} END`), a form the manual never shows. If you made a multi-range ONIOM input with 4.3.0, regenerate it. Inputs with a contiguous QM region (one range) were already in the manual's form. Both forms still load.

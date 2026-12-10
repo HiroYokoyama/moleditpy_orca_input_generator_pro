@@ -84,10 +84,17 @@ def test_region_formal_charge():
 
 
 def test_format_qmatoms_coalesces_runs():
-    assert oniom.format_qmatoms({2, 3, 6, 7, 8, 9, 10, 11, 12, 13}) == "{2:3} {6:13}"
+    # One brace group, as in the ORCA manual's {0:5 16 21:30}.
+    assert oniom.format_qmatoms({2, 3, 6, 7, 8, 9, 10, 11, 12, 13}) == "{2:3 6:13}"
     assert oniom.format_qmatoms({0}) == "{0}"
     assert oniom.format_qmatoms(set()) == ""
-    assert oniom.format_qmatoms({5, 1, 2}) == "{1:2} {5}"
+    assert oniom.format_qmatoms({5, 1, 2}) == "{1:2 5}"
+
+
+def test_parse_qmatoms_accepts_manual_and_multi_group_forms():
+    assert oniom.parse_qmatoms("{0:5 16 21:23}") == {0, 1, 2, 3, 4, 5, 16, 21, 22, 23}
+    # Several groups, as written by plugin version 4.3.0.
+    assert oniom.parse_qmatoms("{0:1} {3:4}") == {0, 1, 3, 4}
 
 
 def test_parse_qmatoms_round_trip():
@@ -118,16 +125,23 @@ def test_apply_qm_keyword_inserts_and_replaces():
 
 def test_build_and_parse_qmmm_block():
     block = oniom.build_qmmm_block(
-        {2, 3, 6}, custom_method="PBE D3BJ def2-SVP", charge_total=1, mult_total=2
+        {2, 3, 6},
+        custom_method="PBE D3BJ",
+        charge_total=1,
+        mult_total=2,
+        custom_basis="def2-SVP def2/J",
     )
     assert block.splitlines()[0] == "%qmmm"
-    assert 'QM2CUSTOMMETHOD "PBE D3BJ def2-SVP"' in block
+    assert block.splitlines()[-1] == "end"
+    assert 'QM2CUSTOMMETHOD "PBE D3BJ"' in block
+    assert 'QM2CUSTOMBASIS "def2-SVP def2/J"' in block
     assert "Charge_Total 1" in block
     assert "Mult_Total 2" in block
-    assert "QMATOMS {2:3} {6} END" in block
+    assert "QMAtoms {2:3 6} end" in block
     parsed = oniom.parse_qmmm_block(block)
     assert parsed["qm_atoms"] == {2, 3, 6}
-    assert parsed["custom_method"] == "PBE D3BJ def2-SVP"
+    assert parsed["custom_method"] == "PBE D3BJ"
+    assert parsed["custom_basis"] == "def2-SVP def2/J"
     assert parsed["charge_total"] == 1
     assert parsed["mult_total"] == 2
 

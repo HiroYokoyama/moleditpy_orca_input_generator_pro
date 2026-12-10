@@ -367,6 +367,7 @@ def parse_input(text, kind, source_path=""):
             settings["oniom_enabled"] = True
             settings["oniom_qm_atoms"] = sorted(oniom_parsed["qm_atoms"])
             settings["oniom_custom_method"] = oniom_parsed["custom_method"]
+            settings["oniom_custom_basis"] = oniom_parsed["custom_basis"]
             if oniom_parsed["charge_total"] is not None:
                 settings["oniom_total_charge"] = oniom_parsed["charge_total"]
             if oniom_parsed["mult_total"] is not None:

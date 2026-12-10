@@ -37,7 +37,7 @@ class TestOniomPanel(_RealDialogTestCase):
         content = dialog.generate_input_content()
         assert "! QM/XTB" in content
         assert "%qmmm" in content
-        assert "QMATOMS {0:1} END" in content
+        assert "QMAtoms {0:1} end" in content
         assert "Charge_Total 0" in content
         assert "Mult_Total 1" in content
 
@@ -46,11 +46,18 @@ class TestOniomPanel(_RealDialogTestCase):
         dialog = self.make_dialog(mol=mol)
         dialog.oniom_enable.setChecked(True)
         dialog.oniom_qm2_combo.setCurrentText(oniom_mod.CUSTOM_QM2_KEYWORD)
-        dialog.oniom_custom_edit.setText("PBE D3BJ def2-SVP")
+        dialog.oniom_custom_edit.setText("PBE D3BJ")
+        dialog.oniom_custom_basis_edit.setText("def2-SVP def2/J")
         dialog.oniom_atoms_edit.setText("0")
         content = dialog.generate_input_content()
         assert "! QM/QM2" in content
-        assert 'QM2CUSTOMMETHOD "PBE D3BJ def2-SVP"' in content
+        assert 'QM2CUSTOMMETHOD "PBE D3BJ"' in content
+        assert 'QM2CUSTOMBASIS "def2-SVP def2/J"' in content
+        settings, _rows, _notes = input_loading_mod.parse_input(content, "orca")
+        assert settings["oniom_custom_basis"] == "def2-SVP def2/J"
+        # Built-in QM2 methods write no custom lines.
+        dialog.oniom_qm2_combo.setCurrentText("QM/XTB")
+        assert "QM2CUSTOM" not in dialog.generate_input_content()
 
     def test_no_block_when_disabled_or_no_atoms(self):
         mol = _make_two_fragments()
@@ -163,7 +170,7 @@ class TestOniomPanel(_RealDialogTestCase):
         dialog.oniom_enable.setChecked(True)
         dialog.oniom_atoms_edit.setText(f"0, {mol.GetNumAtoms() + 5}")
         content = dialog.generate_input_content()
-        assert "QMATOMS {0} END" in content
+        assert "QMAtoms {0} end" in content
 
     def test_enabled_without_atoms_warns(self):
         dialog = self.make_dialog(mol=_make_two_fragments())

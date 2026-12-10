@@ -8,6 +8,14 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 4.3.1 — 2026-12-10
+
+- **ONIOM input checked against the ORCA 6.1 manual.** The QM region is now written as one brace group, `QMAtoms {0:1 3:8} end`, the form the manual uses. 4.3.0 wrote several groups (`QMATOMS {0:1} {3:8} END`), a form the manual never shows. If you made a multi-range ONIOM input with 4.3.0, regenerate it. Inputs with a contiguous QM region (one range) were already in the manual's form. Both forms still load.
+- A custom QM2 method now has its own basis field, written as `QM2CUSTOMBASIS` (e.g. `"def2-SVP def2/J"`). The manual gives the method and the basis separately, and does not put the basis in `QM2CUSTOMMETHOD`.
+- The QM region is picked in its own **Assign QM Region...** dialog. Picking and the "QM" labels in the 3D view are active only while that dialog is open, as in the host's Move Group dialog. The panel says plainly that you pick the QM (high-level) region, and that every other atom is QM2.
+- **Color by Layer** colors the 3D view (QM red, QM2 blue) with the host's batch color API, and follows later picks. **Reset Colors** removes the colors, which are also removed when the dialog closes.
+- The ONIOM panel moved to the bottom of the settings, just above Second Job.
+
 ## 4.3.0 — 2026-12-10
 
 - ONIOM (QM/QM2): a new panel writes ORCA's two-layer subtractive ONIOM. The QM2 method goes on the `!` line as `QM/XTB`, `QM/HF-3C`, `QM/PM3` and the like, or as `QM/QM2` with a `QM2CUSTOMMETHOD`. The QM region goes into a `%qmmm` block as 0-based `QMATOMS` ranges, with the whole system's `Charge_Total` / `Mult_Total`. Loading such an input restores the panel.

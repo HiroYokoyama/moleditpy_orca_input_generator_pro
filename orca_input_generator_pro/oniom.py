@@ -34,6 +34,7 @@ _QMATOMS_RE = re.compile(r"(?is)\bQMATOMS\b((?:\s*\{[^{}]*\})+)")
 _CHARGE_TOTAL_RE = re.compile(r"(?i)\bCharge_Total\s+(-?\d+)")
 _MULT_TOTAL_RE = re.compile(r"(?i)\bMult_Total\s+(\d+)")
 _CUSTOM_METHOD_RE = re.compile(r"(?i)\bQM2CUSTOMMETHOD\s+\"([^\"]*)\"")
+_CUSTOM_BASIS_RE = re.compile(r"(?i)\bQM2CUSTOMBASIS\s+\"([^\"]*)\"")
 
 
 def connected_group(mol, start):
@@ -104,7 +105,11 @@ def boundary_bonds(mol, qm_atoms):
 
 
 def format_qmatoms(qm_atoms):
-    """Format 0-based indices as QMATOMS brace groups, coalescing runs."""
+    """Format 0-based indices as one QMAtoms brace group, coalescing runs.
+
+    The ORCA manual writes ranges and single indices together in a
+    single group, e.g. ``{0:5 16 21:30}``.
+    """
     indices = sorted(set(qm_atoms))
     if not indices:
         return ""
@@ -117,25 +122,26 @@ def format_qmatoms(qm_atoms):
         groups.append((run_start, prev))
         run_start = prev = idx
     groups.append((run_start, prev))
-    parts = [
-        f"{{{start}}}" if start == end else f"{{{start}:{end}}}"
-        for start, end in groups
-    ]
-    return " ".join(parts)
+    parts = [str(start) if start == end else f"{start}:{end}" for start, end in groups]
+    return "{" + " ".join(parts) + "}"
 
 
 def parse_qmatoms(text):
-    """Parse the brace groups of a QMATOMS value into a set of indices."""
+    """Parse a QMAtoms value into a set of indices.
+
+    Accepts the manual's single-group form ``{0:5 16 21:30}`` as well as
+    several groups ``{0:1} {3:8}`` written by plugin version 4.3.0.
+    """
     atoms = set()
     for group in re.findall(r"\{([^{}]*)\}", text or ""):
-        group = group.strip()
-        if not group:
-            continue
-        if ":" in group:
-            start, _, end = group.partition(":")
-            atoms.update(range(int(start), int(end) + 1))
-        else:
-            atoms.add(int(group))
+        for token in re.split(r"[\s,]+", group.strip()):
+            if not token:
+                continue
+            if ":" in token:
+                start, _, end = token.partition(":")
+                atoms.update(range(int(start), int(end) + 1))
+            else:
+                atoms.add(int(token))
     return atoms
 
 
@@ -158,7 +164,9 @@ def apply_qm_keyword(keywords_line, qm2_keyword):
     return "! " + line if line else "!"
 
 
-def build_qmmm_block(qm_atoms, custom_method="", charge_total=None, mult_total=None):
+def build_qmmm_block(
+    qm_atoms, custom_method="", charge_total=None, mult_total=None, custom_basis=""
+):
     """Build the %qmmm block for the given QM region, or "" when empty."""
     qmatoms = format_qmatoms(qm_atoms)
     if not qmatoms:
@@ -166,11 +174,13 @@ def build_qmmm_block(qm_atoms, custom_method="", charge_total=None, mult_total=N
     lines = ["%qmmm"]
     if custom_method and custom_method.strip():
         lines.append(f'  QM2CUSTOMMETHOD "{custom_method.strip()}"')
+    if custom_basis and custom_basis.strip():
+        lines.append(f'  QM2CUSTOMBASIS "{custom_basis.strip()}"')
     if charge_total is not None:
         lines.append(f"  Charge_Total {int(charge_total)}")
     if mult_total is not None:
         lines.append(f"  Mult_Total {int(mult_total)}")
-    lines.append(f"  QMATOMS {qmatoms} END")
+    lines.append(f"  QMAtoms {qmatoms} end")
     lines.append("end")
     return "\n".join(lines)
 
@@ -190,9 +200,11 @@ def parse_qmmm_block(text):
     charge = _CHARGE_TOTAL_RE.search(body)
     mult = _MULT_TOTAL_RE.search(body)
     custom = _CUSTOM_METHOD_RE.search(body)
+    basis = _CUSTOM_BASIS_RE.search(body)
     return {
         "qm_atoms": parse_qmatoms(qmatoms.group(1)),
         "custom_method": custom.group(1) if custom else "",
+        "custom_basis": basis.group(1) if basis else "",
         "charge_total": int(charge.group(1)) if charge else None,
         "mult_total": int(mult.group(1)) if mult else None,
     }

@@ -329,7 +329,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         qm2_form.addRow("QM2 method:", self.oniom_qm2_combo)
         self.oniom_custom_edit = QLineEdit()
         self.oniom_custom_edit.setPlaceholderText(
-            'Custom QM2 method, e.g. PBE D3BJ def2-SVP'
+            'Custom QM2 method, e.g. PBE D3BJ'
         )
         self.oniom_custom_edit.textChanged.connect(self.update_preview)
         self.oniom_custom_row = QWidget()
@@ -337,6 +337,24 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         custom_row_layout.setContentsMargins(0, 0, 0, 0)
         custom_row_layout.addWidget(self.oniom_custom_edit)
         qm2_form.addRow("QM2CUSTOMMETHOD:", self.oniom_custom_row)
+        self.oniom_custom_basis_edit = QLineEdit()
+        self.oniom_custom_basis_edit.setPlaceholderText(
+            "Custom QM2 basis, e.g. def2-SVP def2/J"
+        )
+        self.oniom_custom_basis_edit.setToolTip(
+            "Written as QM2CUSTOMBASIS. The ORCA manual gives the method and "
+            "the basis set (with its auxiliary basis) separately."
+        )
+        self.oniom_custom_basis_edit.textChanged.connect(self.update_preview)
+        self.oniom_custom_basis_row = QWidget()
+        basis_row_layout = QHBoxLayout(self.oniom_custom_basis_row)
+        basis_row_layout.setContentsMargins(0, 0, 0, 0)
+        basis_row_layout.addWidget(self.oniom_custom_basis_edit)
+        qm2_form.addRow("QM2CUSTOMBASIS:", self.oniom_custom_basis_row)
+        self._oniom_custom_labels = [
+            qm2_form.labelForField(self.oniom_custom_row),
+            qm2_form.labelForField(self.oniom_custom_basis_row),
+        ]
         oniom_inner.addLayout(qm2_form)
 
         total_form = QFormLayout()
@@ -771,6 +789,10 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         self.oniom_container.setVisible(enabled)
         custom = self.oniom_qm2_combo.currentText() == oniom.CUSTOM_QM2_KEYWORD
         self.oniom_custom_row.setVisible(custom)
+        self.oniom_custom_basis_row.setVisible(custom)
+        for label in getattr(self, "_oniom_custom_labels", []):
+            if label is not None:
+                label.setVisible(custom)
         if not enabled:
             self._close_oniom_layer_dialog()
         self._refresh_oniom_display()
@@ -963,6 +985,8 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             self.oniom_qm2_combo.setCurrentText(p["oniom_qm2"])
         if "oniom_custom_method" in p:
             self.oniom_custom_edit.setText(p["oniom_custom_method"])
+        if "oniom_custom_basis" in p:
+            self.oniom_custom_basis_edit.setText(p["oniom_custom_basis"] or "")
         if "oniom_total_charge" in p:
             self._restore_spin_value(
                 self.oniom_total_charge_spin, p["oniom_total_charge"]
@@ -1128,6 +1152,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             p["oniom_enabled"] = self.oniom_enable.isChecked()
             p["oniom_qm2"] = self.oniom_qm2_combo.currentText()
             p["oniom_custom_method"] = self.oniom_custom_edit.text()
+            p["oniom_custom_basis"] = self.oniom_custom_basis_edit.text()
             p["oniom_total_charge"] = self.oniom_total_charge_spin.value()
             p["oniom_total_mult"] = self.oniom_total_mult_spin.value()
             p["oniom_qm_atoms"] = sorted(self.oniom_qm_atoms)
@@ -2093,14 +2118,16 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         # 3. Advanced Blocks (%)
         adv = self.adv_edit.toPlainText().strip()
         if oniom_on:
-            custom = ""
+            custom = custom_basis = ""
             if self.oniom_qm2_combo.currentText() == oniom.CUSTOM_QM2_KEYWORD:
                 custom = self.oniom_custom_edit.text()
+                custom_basis = self.oniom_custom_basis_edit.text()
             block = oniom.build_qmmm_block(
                 oniom_atoms,
                 custom_method=custom,
                 charge_total=self.oniom_total_charge_spin.value(),
                 mult_total=self.oniom_total_mult_spin.value(),
+                custom_basis=custom_basis,
             )
             adv = f"{adv}\n{block}".strip() if adv else block
         if adv:

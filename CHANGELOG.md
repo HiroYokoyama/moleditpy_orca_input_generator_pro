@@ -8,6 +8,10 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 4.4.2 — 2026-12-13
+
+- **Global settings saved on main dialog close**: ORCA version and Auto Suffix changes now update the in-memory preference only and are written to `settings.json` once when the main dialog closes (Close button, Esc, window X, accept, or host document reset), rather than on every toggle or version switch. Preset save/delete and Save as Default still write immediately as explicit actions, and Builder Apply/Cancel does not write.
+
 ## 4.4.1 — 2026-12-13
 
 - **GPU block template**: the Blocks tab gains a `%method (GPU)` template (`UseGPU true`, ORCA 7+, greyed below ORCA 7) for the cuEST GPU acceleration added in ORCA 7.0, with the RIJK-only and range-separated-hybrid caveats in the template comments.

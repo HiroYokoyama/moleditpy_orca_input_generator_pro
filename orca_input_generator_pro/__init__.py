@@ -4,7 +4,7 @@ import os
 from PySide6.QtWidgets import QMessageBox
 
 PLUGIN_NAME = "ORCA Input Generator Pro"
-PLUGIN_VERSION = "4.4.2"
+PLUGIN_VERSION = "4.4.3"
 PLUGIN_AUTHOR = "HiroYokoyama"
 
 
@@ -24,7 +24,7 @@ def get_default_settings():
         "coord_format": "Cartesian (XYZ)",
         "second_job_enabled": False,
         "second_job_maxcore": 2000,
-        "second_job_keywords": "! DLPNO-CCSD(T) def2-TZVP TightSCF",
+        "second_job_keywords": "! DLPNO-CCSD(T) def2-TZVP def2-TZVP/C TightSCF",
         "second_job_coord_src": "xyzfile  (optimized geometry from Job 1)",
         "second_job_xyz_name": "",
         "second_job_adv": "",
@@ -83,6 +83,8 @@ def run(mw, input_file=None):
             loaded = True
             if input_file:
                 loaded = dlg.load_input_file(input_file)
+            else:
+                dlg.follow_molecule()
             dlg.raise_()
             dlg.activateWindow()
             return loaded

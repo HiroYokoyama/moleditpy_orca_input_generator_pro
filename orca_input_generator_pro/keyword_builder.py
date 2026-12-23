@@ -2721,6 +2721,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             self._fod_method, self._fod_auto = None, 0
         self._wf_rijcosx = False
         self._method_typing = False
+        self._kept_constraints = {}
         self.pol_chk.setChecked(False)
         self.hyperpol_chk.setChecked(False)
         self.epr_chk.setChecked(False)

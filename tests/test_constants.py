@@ -417,15 +417,18 @@ class TestGetInferredCategoryExtended(unittest.TestCase):
     def test_steom_dlpno_ccsd_is_coupled_cluster(self):
         self.assertEqual(_cat("STEOM-DLPNO-CCSD"), "Wavefunction (Coupled Cluster)")
 
-    def test_rocis_is_wavefunction_hf_mp2(self):
-        self.assertEqual(_cat("ROCIS"), "Wavefunction (HF/MP2)")
-
     def test_eom_in_constants_list(self):
         from orca_input_generator_pro.constants import ALL_ORCA_METHODS
 
         self.assertIn("EOM-CCSD", ALL_ORCA_METHODS)
         self.assertIn("STEOM-CCSD", ALL_ORCA_METHODS)
-        self.assertIn("ROCIS", ALL_ORCA_METHODS)
+
+    def test_names_that_are_no_simple_keywords_are_not_offered(self):
+        """ORCA has a %rocis block and LibXC(MN15), but no !ROCIS or !MN15."""
+        from orca_input_generator_pro.constants import ALL_ORCA_METHODS
+
+        self.assertNotIn("ROCIS", ALL_ORCA_METHODS)
+        self.assertNotIn("MN15", ALL_ORCA_METHODS)
 
     # --- New DFT functionals ---
     def test_r2scan_is_dft_gga(self):
@@ -453,7 +456,7 @@ class TestGetInferredCategoryExtended(unittest.TestCase):
             "r2SCAN",
             "revPBE",
             "revPBE0",
-            "MN15",
+            "LibXC(MN15)",
             "OPBE",
             "wB97X-D4",
         ]:

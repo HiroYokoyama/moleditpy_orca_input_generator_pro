@@ -25,7 +25,9 @@ BUILTIN_QM2_KEYWORDS = (
 CUSTOM_QM2_KEYWORD = "QM/QM2"
 
 _QM_TOKEN_RE = re.compile(
-    r"(?i)\bQM/(?:XTB1?|XTB0|GFN-FF|HF-3C|PBEH-3C|R2SCAN-3C|PM3|AM1|QM2)\b"
+    # Not the start of a three-layer keyword such as QM/XTB/MM.
+    r"(?i)(?<![\w/])QM/(?:XTB1?|XTB0|GFN-FF|HF-3C|PBEH-3C|R2SCAN-3C|PM3|AM1|QM2)"
+    r"(?![\w/-])"
 )
 # The "end" of an atom list is passed over; it does not close the block.
 _QMMM_BLOCK_RE = re.compile(
@@ -33,6 +35,7 @@ _QMMM_BLOCK_RE = re.compile(
     r"(?:^\s*end\s*$|\bEND\s+END\b)",
     re.MULTILINE,
 )
+_QMATOMS_ENTRY_RE = re.compile(r"(?is)\bQMATOMS\b(?:\s*\{[^{}]*\})+(?:\s*end\b)?")
 _QMATOMS_RE = re.compile(r"(?is)\bQMATOMS\b((?:\s*\{[^{}]*\})+)")
 _CHARGE_TOTAL_RE = re.compile(r"(?i)\bCharge_Total\s+(-?\d+)")
 _MULT_TOTAL_RE = re.compile(r"(?i)\bMult_Total\s+(\d+)")
@@ -156,15 +159,22 @@ def qm_keyword(qm2_keyword):
 def apply_qm_keyword(keywords_line, qm2_keyword):
     """Insert the QM/QM2 keyword into a simple-input line, replacing any
     QM/... keyword already present so regeneration never duplicates it."""
-    line = (keywords_line or "").strip()
-    if line.startswith("!"):
-        line = line[1:].strip()
-    line = _QM_TOKEN_RE.sub("", line)
-    line = re.sub(r"\s+", " ", line).strip()
     keyword = qm_keyword(qm2_keyword)
-    if keyword:
-        line = f"{keyword} {line}".strip()
-    return "! " + line if line else "!"
+    lines = (keywords_line or "").strip().splitlines()
+    if lines and not lines[0].lstrip().startswith(("!", "%", "#")):
+        lines[0] = "! " + lines[0]
+    if not any(line.lstrip().startswith("!") for line in lines):
+        lines.insert(0, "!")
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith("!"):
+            continue
+        code, hash_, comment = line.lstrip()[1:].partition("#")
+        words = [keyword, *_QM_TOKEN_RE.sub("", code).split()]
+        keyword = ""  # once, on the first line
+        lines[i] = " ".join(["!", *filter(None, words)])
+        if hash_:
+            lines[i] += f" #{comment}"
+    return "\n".join(lines)
 
 
 def build_qmmm_block(
@@ -214,9 +224,28 @@ def parse_qmmm_block(text):
 
 
 def strip_qmmm_block(text):
-    """Remove the %qmmm block from input text (used when its settings are
-    recovered into dedicated controls instead of the free-text blocks)."""
-    return _QMMM_BLOCK_RE.sub("", text or "")
+    """Remove what the ONIOM panel recovers from the %qmmm block.
+
+    Other settings (ActiveAtoms, a force-field file, ...) stay as a block of
+    their own, which is merged with the generated one.
+    """
+
+    def rest(match):
+        body = match.group(1)
+        for known in (
+            _QMATOMS_ENTRY_RE,
+            _CHARGE_TOTAL_RE,
+            _MULT_TOTAL_RE,
+            _CUSTOM_METHOD_RE,
+            _CUSTOM_BASIS_RE,
+        ):
+            body = known.sub("", body)
+        if not re.sub(r"#.*", "", body).strip():
+            return ""
+        lines = [line for line in body.splitlines() if line.strip()]
+        return "\n".join(["%qmmm", *lines, "end"]) + "\n"
+
+    return _QMMM_BLOCK_RE.sub(rest, text or "")
 
 
 def qm2_keyword_from_route(route):

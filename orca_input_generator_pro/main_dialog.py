@@ -54,7 +54,12 @@ from .constants import (
     ORCA_VERSIONS,
 )
 from .highlighter import OrcaSyntaxHighlighter
-from .input_loading import InputLoadingMixin, coordinates_for_route, write_input
+from .input_loading import (
+    InputLoadingMixin,
+    atom_label,
+    coordinates_for_route,
+    write_input,
+)
 from .keyword_builder import OrcaKeywordBuilderDialog
 from .oniom_dialog import OniomLayerDialog
 from .wheel_guard import install_wheel_guard
@@ -191,9 +196,12 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         self.load_persistent_settings()
         self.calc_initial_charge_mult()
         self._restore_generated_charge_mult(saved_charge_mult)
+        self._keep_oniom_charges(saved_charge_mult)
+        self._restore_numbered_atoms()
         self.ui_ready = True
         if isinstance(saved_text, str):
             self.restore_input_text(saved_text, restore_structure=False)
+            self._note_text_geometry()
         else:
             self.update_preview()
 
@@ -296,10 +304,10 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         mol_group = QGroupBox("Molecular Specification")
         mol_layout = QHBoxLayout()
         self.charge_spin = QSpinBox()
-        self.charge_spin.setRange(-10, 10)
+        self.charge_spin.setRange(-999, 999)
         self.charge_spin.valueChanged.connect(self.validate_charge_mult)
         self.mult_spin = QSpinBox()
-        self.mult_spin.setRange(1, 10)
+        self.mult_spin.setRange(1, 999)
         self.mult_spin.valueChanged.connect(self.validate_charge_mult)
         mol_layout.addWidget(QLabel("Charge:"))
         mol_layout.addWidget(self.charge_spin)
@@ -371,10 +379,10 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         total_form = QFormLayout()
         total_row = QHBoxLayout()
         self.oniom_total_charge_spin = QSpinBox()
-        self.oniom_total_charge_spin.setRange(-10, 10)
+        self.oniom_total_charge_spin.setRange(-999, 999)
         self.oniom_total_charge_spin.valueChanged.connect(self.update_preview)
         self.oniom_total_mult_spin = QSpinBox()
-        self.oniom_total_mult_spin.setRange(1, 10)
+        self.oniom_total_mult_spin.setRange(1, 999)
         self.oniom_total_mult_spin.setValue(1)
         self.oniom_total_mult_spin.valueChanged.connect(self.update_preview)
         total_row.addWidget(QLabel("Charge:"))
@@ -915,19 +923,25 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
 
     def _on_oniom_atoms_edited(self, text):
         atoms = set()
-        try:
-            for part in text.replace(";", ",").split(","):
-                part = part.strip()
-                if not part:
-                    continue
-                if "-" in part[1:]:
-                    start, _, end = part.partition("-")
-                    atoms.update(range(int(start), int(end) + 1))
-                else:
-                    atoms.add(int(part))
-        except ValueError:
+        unread = []
+        # "0-3", "0 - 3" and ORCA's own "0:3" are the same range.
+        for part in re.split(r"[,;\s]+", re.sub(r"\s*[-:]\s*", "-", text.strip())):
+            if not part:
+                continue
+            m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+            if m is None or (m[2] and int(m[2]) < int(m[1])):
+                unread.append(part)
+            else:
+                atoms.update(range(int(m[1]), int(m[2] or m[1]) + 1))
+        self.oniom_qm_atoms = set() if unread else atoms
+        if unread:
+            # Keeping the old region would write atoms the box does not show.
+            self.oniom_summary_label.setText(
+                f"Cannot read {', '.join(unread)}. Write atom numbers and "
+                "ranges, e.g. 0-3, 6. No QM region is written until then."
+            )
+            self.update_preview()
             return
-        self.oniom_qm_atoms = {i for i in atoms if i >= 0}
         self._refresh_oniom_display()
         self.update_preview()
 
@@ -1002,7 +1016,22 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
 
     def _auto_fill_second_job_xyz(self):
         """Fill the xyz filename Job 1 will write."""
-        self.second_job_xyz_name.setText(f"{self._job1_basename()}.xyz")
+        name = f"{self._job1_basename()}.xyz"
+        self._second_job_auto_xyz = name  # follows the name given on saving
+        self.second_job_xyz_name.setText(name)
+
+    def _follow_saved_name(self, file_path):
+        """Rename the file Job 2 reads when "Auto" filled it in."""
+        name = self.second_job_xyz_name.text().strip()
+        if not name or getattr(self, "_text_override", False):
+            return
+        if name in (
+            getattr(self, "_second_job_auto_xyz", None),
+            f"{self._job1_basename()}.xyz",
+        ):
+            base = os.path.splitext(os.path.basename(file_path))[0]
+            self._second_job_auto_xyz = f"{base}.xyz"
+            self.second_job_xyz_name.setText(self._second_job_auto_xyz)
 
     @staticmethod
     def _rewrite_second_job_xyz(content, base_name):
@@ -1011,7 +1040,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         if not sep:
             return content
         tail = re.sub(
-            r"^(\s*\*\s*xyzfile\s+-?\d+\s+\d+\s+)\S+",
+            r"^(\s*\*\s*xyzfile\s+-?\d+\s+\d+\s+)[^#\n]*?(?=[ \t]*(?:#|$))",
             lambda m: m.group(1) + f"{base_name}.xyz",
             tail,
             count=1,
@@ -1046,6 +1075,13 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             if not xyz:
                 xyz = f"{self._job1_basename()}.xyz"
             parts.append(f"\n* xyzfile {charge} {mult} {xyz}")
+        elif (
+            getattr(self, "coord_format_combo", None) is not None
+            and "xyzfile" in self.coord_format_combo.currentText()
+        ):
+            # Job 1's geometry is in that file, not in the main window.
+            xyz = self.xyzfile_name_edit.text().strip() or "molecule.xyz"
+            parts.append(f"\n* xyzfile {charge} {mult} {xyz}")
         else:
             coord_lines = coordinates_for_route(self.get_coords_lines(), "orca", kw)
             parts.append(f"\n* xyz {charge} {mult}")
@@ -1058,6 +1094,8 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
 
     def _resolve_live_mol(self):
         """Prefer the currently active molecule via the context API callback."""
+        if getattr(self, "_project_detached", False) is True:
+            return self.mol  # the main window shows another project now
         try:
             if self.get_molecule is not None:
                 live = self.get_molecule()
@@ -1123,11 +1161,15 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         """
         if (
             not getattr(self, "ui_ready", False)
-            or getattr(self, "_text_override", False)
             or getattr(self, "_project_detached", False)
         ):
             return
         state = self._molecule_state()
+        if getattr(self, "_text_override", False):
+            if state is not None and state != getattr(self, "_built_state", None):
+                self._built_state = state
+                self._note_text_geometry()
+            return
         if state is not None and state != getattr(self, "_built_state", None):
             self.update_preview()
 
@@ -1137,6 +1179,31 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         if event.type() == QtCore.QEvent.Type.WindowActivate and self.isVisible():
             self.follow_molecule()
         return handled
+
+    def _restore_numbered_atoms(self):
+        saved = (self.persistent_settings or {}).get("numbered_atoms")
+        if isinstance(saved, (list, tuple)) and len(saved) == 2:
+            self._numbered, self._numbered_atoms = saved
+
+    def _keep_oniom_charges(self, saved):
+        """The atoms changed while the dialog was closed and ONIOM is on.
+
+        The main boxes are the QM region's, so what the molecule says goes to
+        the whole-system boxes, as it does while the dialog is open.
+        """
+        signature = getattr(self, "_charge_signature", None)
+        if (
+            not isinstance(saved, dict)
+            or signature is None
+            or not self.oniom_enable.isChecked()
+            or saved.get("signature") == [list(atom) for atom in signature]
+        ):
+            return
+        self.oniom_total_charge_spin.setValue(self.charge_spin.value())
+        self.oniom_total_mult_spin.setValue(self.mult_spin.value())
+        self._restore_spin_value(self.charge_spin, saved.get("charge"), signed=True)
+        self._restore_spin_value(self.mult_spin, saved.get("mult"))
+        self._main_spins_outdated = True
 
     def _show_atom_number_note(self):
         """Point out atom numbers that were written for a molecule with other atoms."""
@@ -1154,10 +1221,13 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         ]
         if self.oniom_enable.isChecked() and self.oniom_qm_atoms:
             numbered.append(sorted(self.oniom_qm_atoms))
-        atoms = [(number, symbol) for number, _, _, symbol in _charge_signature(self.mol)]
+        atoms = [[number, symbol] for number, _, _, symbol in _charge_signature(self.mol)]
         if numbered != getattr(self, "_numbered", None):
             self._numbered = numbered
             self._numbered_atoms = atoms
+            if self.persistent_settings is not None:
+                # The molecule may be edited while this dialog is closed.
+                self.persistent_settings["numbered_atoms"] = [numbered, atoms]
         if numbered and atoms != self._numbered_atoms:
             self.input_notice.setText(
                 "The atoms changed after atom numbers (constraints, scan, "
@@ -1369,6 +1439,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
 
         if file_path:
             try:
+                self._follow_saved_name(file_path)
                 # Use content from preview (editable)
                 content = self.preview_text.toPlainText()
                 # Job 2 reads what Job 1 writes, <saved base>.xyz; the name
@@ -1584,10 +1655,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             return counts
         try:
             for atom in self.mol.GetAtoms():
-                if atom.HasProp("custom_symbol"):
-                    symbol = atom.GetProp("custom_symbol").strip()
-                else:
-                    symbol = atom.GetSymbol()
+                symbol = atom_label(atom).strip()
                 counts[symbol] = counts.get(symbol, 0) + 1
         except Exception as exc:
             logging.warning("atom scan failed: %s", exc)
@@ -1692,6 +1760,17 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             self._basis_suffix(symbol) for symbol in getattr(self, "atom_basis", {})
         )
 
+    @staticmethod
+    def _written_symbol(atom):
+        """The atom's label for a coordinate line; "*" would close the block."""
+        symbol = atom_label(atom)
+        if symbol.strip() == "*":
+            raise ValueError(
+                f"atom {atom.GetIdx()} has no element. Give it a symbol, such "
+                "as H: for a ghost atom or DA for a dummy atom."
+            )
+        return symbol
+
     def get_coords_lines(self):
         if not self._resolve_live_mol():
             return []
@@ -1703,12 +1782,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
                 if not all(math.isfinite(v) for v in (pos.x, pos.y, pos.z)):
                     raise ValueError("Coordinates must be finite.")
                 atom = self.mol.GetAtomWithIdx(i)
-                # Use custom symbol from XYZ Editor if present, otherwise element symbol
-                symbol = (
-                    atom.GetProp("custom_symbol")
-                    if atom.HasProp("custom_symbol")
-                    else atom.GetSymbol()
-                )
+                symbol = OrcaSetupDialogPro._written_symbol(atom)
                 lines.append(
                     f"  {symbol: <4} {pos.x: >12.6f} {pos.y: >12.6f} {pos.z: >12.6f}"
                     f"{self._basis_suffix(symbol)}"
@@ -1737,12 +1811,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         z_data = []  # List of dicts for each atom
 
         for i, atom in enumerate(atoms):
-            # Use custom symbol from XYZ Editor if present, otherwise element symbol
-            symbol = (
-                atom.GetProp("custom_symbol")
-                if atom.HasProp("custom_symbol")
-                else atom.GetSymbol()
-            )
+            symbol = OrcaSetupDialogPro._written_symbol(atom)
 
             # Atom 0
             if i == 0:
@@ -2260,12 +2329,17 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
     # --- Preset Management ---
     def load_presets_from_file(self):
         self.presets_data = {}
+        self._settings_unreadable = False
         if os.path.exists(SETTINGS_FILE):
             try:
                 with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                    self.presets_data = json.load(f)
-            except Exception as e:
+                    loaded = json.load(f)
+                if not isinstance(loaded, dict):
+                    raise ValueError("the settings are not a JSON object")
+                self.presets_data = loaded
+            except (OSError, ValueError) as e:
                 logging.warning("Error loading presets: %s", e)
+                self._settings_unreadable = True
 
         if "Default" not in self.presets_data:
             self.presets_data["Default"] = {
@@ -2386,8 +2460,18 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
 
     def save_presets_to_file(self):
         try:
-            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.presets_data, f, indent=4)
+            if getattr(self, "_settings_unreadable", False) is True:
+                # It may still hold every preset; do not write over it.
+                kept = SETTINGS_FILE + ".unreadable"
+                os.replace(SETTINGS_FILE, kept)
+                self._settings_unreadable = False
+                QMessageBox.warning(
+                    self,
+                    PLUGIN_NAME,
+                    "The settings file could not be read, so your presets are "
+                    f"not listed. It was kept as:\n{kept}",
+                )
+            write_input(SETTINGS_FILE, json.dumps(self.presets_data, indent=4))
         except OSError as e:
             QMessageBox.warning(self, "Error", f"Failed to save presets: {e}")
 

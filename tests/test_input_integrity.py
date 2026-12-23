@@ -8,6 +8,7 @@ reuse the real-Qt module copies from test_main_dialog_extended and skip where
 real PySide6/RDKit are unavailable.
 """
 
+import json
 import os
 import re
 import sys
@@ -113,6 +114,17 @@ class TestBlockHeaderText(unittest.TestCase):
         block = "%qmmm QMAtoms\n  {0:2}\n  end\n  Charge_Total -1\nend"
         self.assertEqual(oniom.parse_qmmm_block(block)["charge_total"], -1)
         self.assertEqual(oniom.strip_qmmm_block(block), "")
+
+
+class TestTemplateValues(unittest.TestCase):
+    def test_maxdim_is_a_factor_of_the_roots(self):
+        values = [
+            int(value)
+            for template in B.BLOCK_TEMPLATES
+            for value in re.findall(r"(?i)\bMaxDim\s+(\d+)", template.text)
+        ]
+        self.assertTrue(values)
+        self.assertEqual(set(values), {5})
 
 
 class TestCompoundTemplate(unittest.TestCase):
@@ -571,3 +583,394 @@ if main_dialog_mod is not None:
             self.assertEqual(
                 re.findall(r"CPCM\(\w+\)", builder.get_route()), ["CPCM(Water)"]
             )
+
+    class TestTypedMethodName(_BuilderCase):
+        """Half a method name must not switch settings off."""
+
+        def typed(self, route, name):
+            qtest = _real_module("PySide6.QtTest").QTest
+            builder = self.builder(route)
+            edit = builder.method_name.lineEdit()
+            edit.selectAll()
+            qtest.keyClicks(edit, name)
+            edit.editingFinished.emit()
+            return builder.get_route()
+
+        def test_tddft_and_alpb_survive(self):
+            text = self.typed("! CAM-B3LYP def2-SVP\n%tddft\nnroots 5\nend", "PBE0")
+            self.assertTrue(text.startswith("! PBE0 "))
+            self.assertIn("NRoots 5", text)
+            text = self.typed("! XTB2 ALPB(Water)", "GFN1-XTB")
+            self.assertEqual(text.split(), ["!", "GFN1-XTB", "ALPB(Water)"])
+
+        def test_newer_functionals_keep_tddft(self):
+            for method in ("r2SCAN0", "r2SCANh", "wB97X-3c"):
+                with self.subTest(method):
+                    route = f"! {method}\n%tddft\nnroots 5\nend"
+                    self.assertIn("NRoots 5", self.builder(route).get_route())
+
+    class TestSearchChoices(_BuilderCase):
+        def chosen(self, route, *items):
+            builder = self.builder(route)
+            for keyword, category in items:
+                builder._apply_search_item(keyword, category)
+            return builder.get_route().split()
+
+        def test_fitting_basis_leaves_the_orbital_basis(self):
+            for keyword in ("def2-TZVP/C", "def2/J", "def2/JK", "AutoAux"):
+                for route in ("! B3LYP def2-SVP RIJCOSX", "! PBE def2-SVP"):
+                    with self.subTest(keyword, route=route):
+                        words = self.chosen(route, (keyword, "Basis Sets"))
+                        self.assertIn("def2-SVP", words)
+                        self.assertIn(keyword.lower(), [w.lower() for w in words])
+
+        def test_uks_is_not_broken_symmetry(self):
+            words = self.chosen(
+                "! B3LYP def2-SVP", ("UKS", "Properties / Advanced")
+            )
+            self.assertIn("UKS", words)
+            self.assertNotIn("BrokenSym", words)
+
+        def test_the_chosen_threshold_wins(self):
+            words = self.chosen(
+                "! B3LYP def2-SVP TightSCF Opt TightOpt SlowConv",
+                ("VeryTightSCF", "Convergence & Grids"),
+                ("VerySlowConv", "Convergence & Grids"),
+                ("LooseOpt", "Job Types"),
+            )
+            for new, old in (
+                ("VeryTightSCF", "TightSCF"),
+                ("VerySlowConv", "SlowConv"),
+                ("LooseOpt", "TightOpt"),
+            ):
+                self.assertIn(new, words)
+                self.assertNotIn(old, words)
+
+    class TestBuilderValuesReplaceTypedOnes(_BuilderCase):
+        ROUTE = "! B3LYP def2-SVP Opt\n"
+
+        def test_roots_with_equals_sign_and_comment(self):
+            builder = self.builder(
+                "! B3LYP def2-SVP\n%tddft\n nroots = 5 # five\n dosoc true\nend"
+            )
+            builder.tddft_nroots.setValue(20)
+            text = builder.get_route().lower()
+            self.assertEqual(re.findall(r"nroots\W+(\d+)", text), ["20"])
+            self.assertIn("dosoc true", text)
+
+        def test_clear_all_removes_every_constraint(self):
+            builder = self.builder(
+                f"{self.ROUTE}%geom\nConstraints\n{{ B 0 1 1.5 C }} # note\n"
+                "{ A 0 1 2 C } { D 0 1 2 3 90 C }\n{ X 5 C }\nend\nmaxiter 300\nend"
+            )
+            self.assertEqual(builder.constraint_table.rowCount(), 3)
+            text = builder.get_route()
+            self.assertEqual(len(re.findall(r"\{[^}]*\}", text)), 4)
+            builder.clear_all_constraints()
+            self.assertNotIn("{", builder.get_route())
+
+        def test_clear_all_removes_two_scans(self):
+            builder = self.builder(
+                f"{self.ROUTE}%geom\n  Scan B 0 1 = 3, 1, 15 end\n"
+                "  Scan B 1 2 = 1, 3, 15 end\nend"
+            )
+            text = builder.get_route()
+            self.assertIn("B 0 1 = 3, 1, 15", text)
+            self.assertIn("B 1 2 = 1, 3, 15", text)
+            builder.clear_all_constraints()
+            self.assertNotIn("Scan", builder.get_route())
+
+        def test_commented_setting_is_not_active(self):
+            route = "! B3LYP def2-SVP\n%tddft\nnroots 5\n# TDA false\nend"
+            self.assertTrue(self.builder(route).tddft_tda.isChecked())
+
+        def test_scf_limit_is_not_the_geometry_limit(self):
+            text = self.builder(f"{self.ROUTE}%scf\nMaxIter 256\nend").get_route()
+            self.assertEqual(text.count("256"), 1)
+            self.assertNotIn("%geom", text)
+
+    class TestRelativisticFittingBasis(_BuilderCase):
+        def test_def2j_is_replaced(self):
+            for hamiltonian, fitting in (
+                ("ZORA", "SARC/J"),
+                ("DKH2", "SARC/J"),
+                ("X2C", "X2C/J"),
+            ):
+                with self.subTest(hamiltonian):
+                    builder = self.builder("! PBE0 def2-SVP RIJCOSX Def2/J")
+                    builder.relativistic.setCurrentText(hamiltonian)
+                    words = builder.get_route().split()
+                    self.assertIn(fitting, words)
+                    self.assertNotIn("Def2/J", words)
+                    self.assertIn("all-electron", builder.route_warning.text())
+
+        def test_matching_orbital_basis_gives_no_warning(self):
+            builder = self.builder("! PBE0 ZORA-def2-TZVP ZORA RIJCOSX SARC/J")
+            self.assertEqual(builder.route_warning.text(), "")
+
+    class TestFodTemperature(_BuilderCase):
+        def fod(self, route):
+            builder = self.builder(route)
+            builder.fod_chk.setChecked(True)
+            return builder
+
+        def test_preset_only_for_its_own_functional(self):
+            self.assertIn("FOD", self.fod("! TPSS def2-TZVP").get_route().split())
+            text = self.fod("! B3LYP def2-SVP").get_route()
+            self.assertNotIn("FOD", text)
+            self.assertIn("SmearTemp 9000", text)
+
+        def test_unknown_exchange_fraction_is_said(self):
+            builder = self.fod("! wB97X def2-SVP")
+            self.assertNotIn("SmearTemp", builder.get_route())
+            self.assertIn("not known", builder.route_warning.text())
+
+        def test_typed_temperature_is_kept(self):
+            route = "! B3LYP def2-SVP\n%scf\nSmearTemp 8000\nend"
+            self.assertIn("SmearTemp 8000", self.fod(route).get_route())
+
+    class TestReopenedRoutes(_BuilderCase):
+        def test_rijcosx_of_wavefunction_methods_stays(self):
+            for route, fitting in (
+                ("! HF def2-SVP RIJCOSX def2/J", ["def2/j"]),
+                (
+                    "! RI-MP2 def2-TZVP def2-TZVP/C RIJCOSX def2/J",
+                    ["def2-tzvp/c", "def2/j"],
+                ),
+            ):
+                with self.subTest(route):
+                    words = [w.lower() for w in self.route(route).split()]
+                    self.assertIn("rijcosx", words)
+                    self.assertNotIn("ri", words)
+                    aux = [w for w in words if "/" in w or w == "autoaux"]
+                    self.assertEqual(sorted(aux), fitting)
+
+        def test_ts_and_h_only_searches_keep_their_job(self):
+            for job in ("OptTS", "OptH"):
+                for route in (f"{job} TightOpt", f"TightOpt {job}"):
+                    with self.subTest(route):
+                        builder = self.builder(f"! B3LYP def2-SVP {route}")
+                        words = builder.get_route().split()
+                        self.assertIn(job, words)
+                        self.assertIn("TightOpt", words)
+                        builder.job_type.setCurrentText("Single Point Energy (SP)")
+                        self.assertNotIn("Opt", builder.get_route())
+
+        def test_mn15_is_written_through_libxc(self):
+            self.assertIn("LibXC(MN15)", self.route("! MN15 def2-SVP").split())
+
+    class TestConstraintRows(_BuilderCase):
+        def test_new_constraint_measures_the_live_molecule(self):
+            self.smiles("CC")
+            dialog = self.open()
+            with patch.object(
+                keyword_builder_mod.OrcaKeywordBuilderDialog,
+                "show_atom_labels_for",
+                create=True,
+            ):
+                dialog.open_keyword_builder()
+                builder = dialog.builder_dialog
+                self.addCleanup(builder.deleteLater)
+                self.smiles("O")
+                builder.selected_atoms = [0, 1]
+                builder.add_constraint()
+                conf = self.live.GetConformer()
+                actual = conf.GetAtomPosition(0).Distance(conf.GetAtomPosition(1))
+                value = float(builder.constraint_table.item(0, 2).text())
+                self.assertAlmostEqual(value, actual, places=2)
+
+        def test_a_position_is_not_scanned(self):
+            builder = self.builder("! B3LYP def2-SVP Opt")
+            builder._add_parsed_constraint("Position", "0", "0.0", True)
+            text = builder.get_route()
+            self.assertNotIn("Scan", text)
+            self.assertIn("{ C 0 C }", text)
+
+        def test_scan_box_unlocks_its_own_row_after_a_removal(self):
+            core = _real_module("PySide6.QtCore")
+            widgets = _real_module("PySide6.QtWidgets")
+            builder = self.builder("! B3LYP def2-SVP Opt")
+            table = builder.constraint_table
+            for other in (1, 2, 3):
+                builder._add_parsed_constraint("Distance", f"0 {other}", "1.0", False)
+            table.selectRow(0)
+            builder.remove_constraint()
+            table.cellWidget(0, 3).findChild(widgets.QCheckBox).setChecked(True)
+            enabled = core.Qt.ItemFlag.ItemIsEnabled
+            self.assertEqual(
+                [bool(table.item(row, 4).flags() & enabled) for row in (0, 1)],
+                [True, False],
+            )
+
+    class TestOptionsTheMethodAllows(_BuilderCase):
+        def test_nonlocal_functionals_get_no_dispersion(self):
+            builder = self.builder("! B3LYP def2-SVP D3BJ")
+            builder.method_name.setCurrentText("wB97M-V")
+            self.assertEqual(builder.get_route().split(), ["!", "wB97M-V", "def2-SVP"])
+
+        def test_disabled_ri_writes_only_nori(self):
+            builder = self.builder("! B3LYP def2-SVP RIJCOSX def2/J")
+            builder.nori_chk.setChecked(True)
+            self.assertEqual(
+                builder.get_route().split(), ["!", "B3LYP", "def2-SVP", "NoRI"]
+            )
+
+        def test_headings_cannot_be_chosen(self):
+            combo = self.builder("! B3LYP def2-SVP").basis_set
+            heading = combo.findText("--- Pople ---")
+            self.assertGreaterEqual(heading, 0)
+            self.assertFalse(combo.model().item(heading).isEnabled())
+
+        def test_solvation_models_of_xtb(self):
+            combo = self.builder("! GFN2-xTB").solv_model
+            self.assertFalse(combo.model().item(combo.findText("SMD")).isEnabled())
+            builder = self.builder("! GFN-FF")
+            builder.solv_model.setCurrentText("ALPB")
+            self.assertIn("ALPB(Water)", builder.get_route())
+
+    class TestMoleculeEditedWhileClosed(_DialogCase):
+        def reopened(self, state):
+            return self.open(json.loads(json.dumps(state)))
+
+        def test_other_atoms_point_out_qm_atoms(self):
+            self.smiles("CO.O")
+            state = {}
+            dialog = self.open(state)
+            dialog.oniom_enable.setChecked(True)
+            dialog.oniom_atoms_edit.setText("2")
+            dialog._on_oniom_atoms_edited("2")
+            self.assertTrue(self.reopened(state).input_notice.isHidden())
+            self.smiles("O.O")
+            notice = self.reopened(state).input_notice
+            self.assertFalse(notice.isHidden())
+            self.assertIn("atom numbers", notice.text())
+
+        def test_oniom_charge_goes_to_the_whole_system(self):
+            self.smiles("CC(=O)[O-].O")
+            state = {}
+            dialog = self.open(state)
+            dialog.oniom_enable.setChecked(True)
+            dialog._on_oniom_atoms_edited("4")
+            dialog.charge_spin.setValue(0)
+            self.smiles("CC(=O)O.O")
+            text = self.reopened(state).preview_text.toPlainText()
+            self.assertIn("Charge_Total 0", text)
+            self.assertIn("* xyz 0 1", text)
+            self.smiles("CC(=O)[O-].O")
+            text = self.reopened(state).preview_text.toPlainText()
+            self.assertIn("Charge_Total -1", text)
+            self.assertIn("* xyz 0 1", text)
+
+        def test_edited_text_says_that_its_structure_is_another_one(self):
+            state = {}
+            dialog = self.open(state)
+            text = dialog.preview_text.toPlainText() + "# mine\n"
+            dialog.preview_text.setPlainText(text)
+            self.assertNotIn("main window", self.reopened(state).input_notice.text())
+            self.move_atom()
+            again = self.reopened(state)
+            self.assertEqual(again.preview_text.toPlainText(), text)
+            self.assertIn("coordinates in this text", again.input_notice.text())
+            self.smiles("CO")
+            self.assertIn("atoms in this text", self.reopened(state).input_notice.text())
+
+    class TestAtomsWithoutElement(_DialogCase):
+        def with_symbol(self, symbol):
+            chem = _real_module("rdkit.Chem")
+            mol = chem.RWMol(self.live)
+            atom = chem.Atom(0)
+            if symbol:
+                atom.SetProp("xyz_original_symbol", symbol)
+            mol.AddAtom(atom)
+            self.live = mol.GetMol()
+            return self.open()
+
+        def test_symbol_of_the_xyz_file_is_written(self):
+            for symbol in ("H:", "DA"):
+                with self.subTest(symbol):
+                    self.live = _make_water()
+                    lines = self.with_symbol(symbol).get_coords_lines()
+                    self.assertEqual(lines[-1].split()[0], symbol)
+
+        def test_a_star_is_refused(self):
+            text = "\n".join(self.with_symbol("").get_coords_lines())
+            self.assertIn("Error", text)
+            self.assertNotIn("*", text)
+
+    class TestSecondJobFile(_DialogCase):
+        def second(self, dialog):
+            dialog.second_job_enable.setChecked(True)
+            return dialog
+
+        def test_name_with_a_space_is_replaced_whole(self):
+            dialog = self.second(self.open(filename="my old job.mol"))
+            self.assertIn("my old job-opt.xyz", dialog.preview_text.toPlainText())
+            self.save(dialog, "new.inp")
+            line = next(ln for ln in self.saved("new.inp").splitlines() if "xyzfile" in ln)
+            self.assertEqual(line.split()[4:], ["new.xyz"])
+
+        def test_auto_name_follows_save_as(self):
+            dialog = self.second(self.open())
+            dialog._auto_fill_second_job_xyz()
+            self.save(dialog, "new.inp")
+            self.assertEqual(dialog.second_job_xyz_name.text(), "new.xyz")
+            self.assertIn("new.xyz", dialog.preview_text.toPlainText())
+
+        def test_copied_coordinates_of_an_xyzfile_job(self):
+            dialog = self.second(self.open())
+            combo = dialog.coord_format_combo
+            combo.setCurrentIndex(
+                next(i for i in range(combo.count()) if "xyzfile" in combo.itemText(i))
+            )
+            dialog.xyzfile_name_edit.setText("start.xyz")
+            source = dialog.second_job_coord_src
+            source.setCurrentIndex(
+                next(i for i in range(source.count()) if "Copy" in source.itemText(i))
+            )
+            second = dialog.preview_text.toPlainText().split("$new_job")[1]
+            self.assertIn("* xyzfile 0 1 start.xyz", second)
+
+    class TestDialogValues(_DialogCase):
+        def test_large_charge_and_multiplicity(self):
+            dialog = self.open()
+            dialog.charge_spin.setValue(-12)
+            dialog.mult_spin.setValue(13)
+            self.assertIn("* xyz -12 13", dialog.preview_text.toPlainText())
+
+        def test_qm_atom_ranges(self):
+            self.smiles("CCO")
+            dialog = self.open()
+            dialog.oniom_enable.setChecked(True)
+            for text in ("0-3 6", "0:3, 6", "0 - 3; 6"):
+                with self.subTest(text):
+                    dialog.oniom_qm_atoms = {8}
+                    dialog._on_oniom_atoms_edited(text)
+                    self.assertEqual(dialog.oniom_qm_atoms, {0, 1, 2, 3, 6})
+
+        def test_unreadable_qm_atoms_do_not_keep_the_old_region(self):
+            dialog = self.open()
+            dialog.oniom_enable.setChecked(True)
+            dialog._on_oniom_atoms_edited("0")
+            dialog._on_oniom_atoms_edited("1, x")
+            self.assertEqual(dialog.oniom_qm_atoms, set())
+            self.assertIn("Cannot read x", dialog.oniom_summary_label.text())
+
+        def test_detached_dialog_keeps_its_molecule(self):
+            window = _real_module("PySide6.QtWidgets").QWidget()
+            self.addCleanup(window.deleteLater)
+            dialog = self.open(parent=window)
+            dialog.detach_project()
+            self.smiles("CC")
+            window.current_mol = self.live
+            dialog.update_preview()
+            self.assertEqual(len(dialog.get_coords_lines()), 3)
+
+        def test_unreadable_settings_are_not_overwritten(self):
+            with open(self._settings_path, "w", encoding="utf-8") as handle:
+                handle.write('{"Mine": {"route": "! PBE0"')
+            dialog = self.open()
+            with patch.object(main_dialog_mod.QMessageBox, "warning") as warning:
+                dialog.save_global_settings()
+            warning.assert_called_once()
+            with open(self._settings_path + ".unreadable", encoding="utf-8") as handle:
+                self.assertIn("Mine", handle.read())

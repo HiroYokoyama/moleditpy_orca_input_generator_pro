@@ -878,6 +878,13 @@ class _FakeCheckBoxWidget:
     def __init__(self):
         self._checked = False
         self._callbacks = []
+        self.enabled = True
+
+    def setEnabled(self, v):
+        self.enabled = bool(v)
+
+    def setToolTip(self, _text):
+        """Accept the hint shown on a disabled box."""
 
     def isChecked(self):
         return self._checked
@@ -985,6 +992,12 @@ _CONSTRAINT_PATCH = dict(
 )
 
 
+def _fake_mol(atoms=20):
+    mol = MagicMock()
+    mol.GetNumAtoms.return_value = atoms
+    return mol
+
+
 def _constraints_dialog(mol=None):
     dlg = types.SimpleNamespace()
     dlg.constraint_table = _FakeTable()
@@ -1008,7 +1021,7 @@ def _constraints_dialog(mol=None):
 class TestConstraintTablePlumbing(unittest.TestCase):
     def test_add_constraint_position(self):
         with _patch_builder(**_CONSTRAINT_PATCH):
-            fake_mol = MagicMock()
+            fake_mol = _fake_mol()
             dlg = _constraints_dialog(mol=fake_mol)
             dlg.selected_atoms = [3]
             OrcaKeywordBuilderDialog.add_constraint(dlg)
@@ -1020,7 +1033,7 @@ class TestConstraintTablePlumbing(unittest.TestCase):
     def test_add_constraint_distance_uses_bond_length(self):
         with _patch_builder(rdMolTransforms=MagicMock(), **_CONSTRAINT_PATCH):
             _builder_mod.rdMolTransforms.GetBondLength.return_value = 1.234
-            fake_mol = MagicMock()
+            fake_mol = _fake_mol()
             dlg = _constraints_dialog(mol=fake_mol)
             dlg.selected_atoms = [0, 1]
             OrcaKeywordBuilderDialog.add_constraint(dlg)
@@ -1030,7 +1043,7 @@ class TestConstraintTablePlumbing(unittest.TestCase):
     def test_add_constraint_angle_uses_angle_deg(self):
         with _patch_builder(rdMolTransforms=MagicMock(), **_CONSTRAINT_PATCH):
             _builder_mod.rdMolTransforms.GetAngleDeg.return_value = 109.471
-            dlg = _constraints_dialog(mol=MagicMock())
+            dlg = _constraints_dialog(mol=_fake_mol())
             dlg.selected_atoms = [0, 1, 2]
             OrcaKeywordBuilderDialog.add_constraint(dlg)
         self.assertEqual(dlg.constraint_table.item(0, 0).text(), "Angle")
@@ -1039,7 +1052,7 @@ class TestConstraintTablePlumbing(unittest.TestCase):
     def test_add_constraint_dihedral_uses_dihedral_deg(self):
         with _patch_builder(rdMolTransforms=MagicMock(), **_CONSTRAINT_PATCH):
             _builder_mod.rdMolTransforms.GetDihedralDeg.return_value = 180.0
-            dlg = _constraints_dialog(mol=MagicMock())
+            dlg = _constraints_dialog(mol=_fake_mol())
             dlg.selected_atoms = [0, 1, 2, 3]
             OrcaKeywordBuilderDialog.add_constraint(dlg)
         self.assertEqual(dlg.constraint_table.item(0, 0).text(), "Dihedral")
@@ -1054,7 +1067,7 @@ class TestConstraintTablePlumbing(unittest.TestCase):
 
     def test_add_constraint_noop_without_selection(self):
         with _patch_builder(**_CONSTRAINT_PATCH):
-            dlg = _constraints_dialog(mol=MagicMock())
+            dlg = _constraints_dialog(mol=_fake_mol())
             dlg.selected_atoms = []
             OrcaKeywordBuilderDialog.add_constraint(dlg)
         self.assertEqual(dlg.constraint_table.rowCount(), 0)
@@ -1062,7 +1075,7 @@ class TestConstraintTablePlumbing(unittest.TestCase):
     def test_scan_checkbox_switches_job_to_scan(self):
         with _patch_builder(rdMolTransforms=MagicMock(), **_CONSTRAINT_PATCH):
             _builder_mod.rdMolTransforms.GetBondLength.return_value = 1.5
-            dlg = _constraints_dialog(mol=MagicMock())
+            dlg = _constraints_dialog(mol=_fake_mol())
             dlg.selected_atoms = [0, 1]
             OrcaKeywordBuilderDialog.add_constraint(dlg)
             chk_widget = dlg.constraint_table.cellWidget(0, 3)
@@ -1072,7 +1085,7 @@ class TestConstraintTablePlumbing(unittest.TestCase):
 
     def test_remove_constraint_removes_selected_rows(self):
         with _patch_builder(rdMolTransforms=MagicMock(), **_CONSTRAINT_PATCH):
-            dlg = _constraints_dialog(mol=MagicMock())
+            dlg = _constraints_dialog(mol=_fake_mol())
             _builder_mod.rdMolTransforms.GetBondLength.return_value = 1.0
             dlg.selected_atoms = [0]
             OrcaKeywordBuilderDialog.add_constraint(dlg)
@@ -1085,7 +1098,7 @@ class TestConstraintTablePlumbing(unittest.TestCase):
 
     def test_clear_all_constraints_empties_table(self):
         with _patch_builder(**_CONSTRAINT_PATCH):
-            dlg = _constraints_dialog(mol=MagicMock())
+            dlg = _constraints_dialog(mol=_fake_mol())
             dlg.selected_atoms = [0]
             OrcaKeywordBuilderDialog.add_constraint(dlg)
             OrcaKeywordBuilderDialog.clear_all_constraints(dlg)
@@ -1093,7 +1106,7 @@ class TestConstraintTablePlumbing(unittest.TestCase):
 
     def test_capture_and_restore_constraints_round_trip(self):
         with _patch_builder(**_CONSTRAINT_PATCH):
-            dlg = _constraints_dialog(mol=MagicMock())
+            dlg = _constraints_dialog(mol=_fake_mol())
             dlg.selected_atoms = [0]
             OrcaKeywordBuilderDialog.add_constraint(dlg)
             captured = OrcaKeywordBuilderDialog._capture_constraints(dlg)
@@ -1472,7 +1485,6 @@ class TestUpdatePreviewMethodOptions(unittest.TestCase):
             ("pop_hirshfeld", "Hirshfeld"),
             ("uco_chk", "UCO"),
             ("uno_chk", "UNO"),
-            ("fod_chk", "FOD"),
         ]:
             setattr(dlg, name, _check(True))
         r = _preview_route(dlg)
@@ -1482,7 +1494,6 @@ class TestUpdatePreviewMethodOptions(unittest.TestCase):
             "Hirshfeld",
             "UCO",
             "UNO",
-            "FOD",
         ]:
             self.assertIn(kw, r)
 

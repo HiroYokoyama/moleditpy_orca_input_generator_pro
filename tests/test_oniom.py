@@ -157,3 +157,16 @@ def test_parse_compact_oneline_block():
 def test_parse_without_block():
     assert oniom.parse_qmmm_block("! B3LYP def2-SVP\n* xyz 0 1\n") is None
     assert oniom.build_qmmm_block(set()) == ""
+
+
+def test_apply_qm_keyword_keeps_comments_and_further_lines():
+    route = "! B3LYP def2-SVP # functional\n! TightSCF Opt"
+    assert oniom.apply_qm_keyword(route, "QM/XTB") == (
+        "! QM/XTB B3LYP def2-SVP # functional\n! TightSCF Opt"
+    )
+
+
+def test_strip_qmmm_block_keeps_settings_without_a_control():
+    block = "%qmmm\nQMATOMS {0} end\nCharge_Total -1\nEmbedding Mechanical\nend"
+    rest = oniom.strip_qmmm_block(block)
+    assert rest.split() == ["%qmmm", "Embedding", "Mechanical", "end"]

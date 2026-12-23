@@ -412,3 +412,41 @@ class TestInputLoading(_RealDialogTestCase):
             self.addCleanup(reopened.deleteLater)
             assert reopened is not old
             assert reopened.preview_text.toPlainText() == new_source
+
+    def answer(self, reply):
+        box = _real_module("PySide6.QtWidgets").QMessageBox
+        return patch.object(box, "question", return_value=getattr(box.StandardButton, reply))
+
+    def test_reset_asks_before_another_molecule_replaces_unread_coordinates(self):
+        dialog = self.make_dialog({}, mol=_make_water())
+        text = "! HF def2-SVP\n* xyz 2 1\nO(1) 0 0 0\nQ 1.0 0 0 1\n*\n"
+        dialog.restore_input_text(text)
+        with self.answer("No") as question:
+            dialog.refresh_input_preview()
+        question.assert_called_once()
+        assert dialog.preview_text.toPlainText() == text
+        with self.answer("Yes"):
+            dialog.refresh_input_preview()
+        assert "* xyz 0 1" in dialog.preview_text.toPlainText()
+
+    def test_reset_keeps_the_basis_behind_the_coordinates(self):
+        dialog = self.make_dialog({})
+        dialog.restore_input_text(
+            '! HF def2-SVP\n* xyz 0 1\nO 0 0 0 NewGTO "def2-TZVP" end\n'
+            "H 0 0 0.96\nH 0 0.93 -0.24\n*\n"
+        )
+        with self.answer("No") as question:
+            dialog.refresh_input_preview()
+        question.assert_not_called()
+        assert 'NewGTO "def2-TZVP" end' in dialog.preview_text.toPlainText()
+
+    def test_plain_file_after_an_oniom_file(self):
+        dialog = self.make_dialog({}, mol=_make_water())
+        dialog.oniom_enable.setChecked(True)
+        dialog._on_oniom_atoms_edited("0")
+        dialog.coord_format_combo.setCurrentIndex(1)
+        dialog.restore_input_text(INPUT)
+        dialog.refresh_input_preview()
+        text = dialog.preview_text.toPlainText()
+        assert "QM/" not in text and "%qmmm" not in text
+        assert "* xyz -1 2" in text

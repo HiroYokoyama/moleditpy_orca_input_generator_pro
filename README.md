@@ -186,7 +186,7 @@ editor for the new project.
 | Hirshfeld / CM5 charges | Hirshfeld |
 | Uncoupled MOs | UCO |
 | Natural UHF orbitals | UNO |
-| Fractional occupation density | FOD |
+| Fractional occupation density | `FOD` for TPSS/def2-TZVP, otherwise `%scf SmearTemp` |
 | Polarizability | `%elprop Polar true` |
 | Hyperpolarizability | `%elprop Hyperpol true` |
 | EPR g-tensor | `%eprnmr GTensor true` |

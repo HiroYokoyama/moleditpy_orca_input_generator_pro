@@ -356,12 +356,17 @@ def has_atom_numbers(text):
     return False
 
 
+def without_comments(text):
+    """*text* without its comments; a "#" inside quotes is kept."""
+    return "\n".join(
+        _QUOTED_OR_COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else "", line)
+        for line in text.splitlines()
+    )
+
+
 def unit_key(unit):
     """Identity of a block unit: case, whitespace and comments do not count."""
-    code = "\n".join(
-        _QUOTED_OR_COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else "", line)
-        for line in unit
-    )
+    code = "\n".join(without_comments(line) for line in unit)
     return re.sub(r"\s+", "", code).lower()
 
 
@@ -372,6 +377,13 @@ def without_settings(line, settings):
         found = re.search(rf"(?<!\S){words}(?!\S)", _masked(line), re.IGNORECASE)
         if words and found:
             line = line[: found.start()].rstrip() + line[found.end() :]
+    return line
+
+
+def without_pattern(line, pattern):
+    """*line* without every match of *pattern* outside comments and quotes."""
+    for found in reversed(list(pattern.finditer(_masked(line)))):
+        line = line[: found.start()].rstrip() + line[found.end() :]
     return line
 
 
@@ -411,9 +423,9 @@ BLOCK_TEMPLATES = (
     BlockTemplate('%geom ... end', 'Geometry optimization steps and Hessian recalculation', '%geom\n  MaxIter      256          # max geometry steps (default 50)\n  Calc_Hess    true         # compute exact Hessian at start\n  Recalc_Hess  5            # recalculate every N steps\n  # Trust       0.3         # initial trust radius (Å)\n  # Coordsys    Internal    # Internal / Cartesian / Delocalized\nend\n'),
     BlockTemplate('%elprop ... end', 'Dipole, quadrupole and polarizability', '%elprop\n  Dipole      true   # electric dipole moment\n  Quadrupole  true   # electric quadrupole\n  # Polarizability true\nend\n'),
     BlockTemplate('%plots ... end', 'Cube files for orbitals and electron density', '%plots\n  Format      Gaussian_Cube   # Gaussian_Cube / MOPlot\n  # MO("homo.cube", 0, 0, 1, homo, 80, 80, 80)     # plot HOMO\n  # MO("lumo.cube", 0, 0, 1, lumo, 80, 80, 80)     # plot LUMO\n  # ElDens("density.cube", 0, 0, 1, 80, 80, 80)    # electron density\nend\n'),
-    BlockTemplate('%tddft ... end', 'TD-DFT roots, TDA, target root', '%tddft\n  NRoots    10       # number of excited states to compute\n  MaxDim    50       # Davidson subspace size (≥5×NRoots)\n  TDA       true     # Tamm-Dancoff Approximation\n  IRoot     1        # state of interest for gradient/relaxation\n  Triplets  false    # include triplet states\n  DoQuad    true     # quadrupole transition intensities\nend\n'),
-    BlockTemplate('%cis ... end', 'CIS excited states', '%cis\n  NRoots    10       # number of CIS excited states\n  MaxDim    50       # Davidson subspace size\n  # MaxCore  2000\nend\n'),
-    BlockTemplate('%rocis ... end', 'ROCIS excited states (XAS/XES)', '%rocis\n  NRoots    10       # number of excited states\n  MaxDim    50       # Davidson subspace size\n  DoQuad    true     # quadrupole intensities (for XAS/XES)\n  # DoCD    true     # circular dichroism\n  # DoCIS   true     # include CIS correction\nend\n'),
+    BlockTemplate('%tddft ... end', 'TD-DFT roots, TDA, target root', '%tddft\n  NRoots    10       # number of excited states to compute\n  MaxDim    5        # Davidson subspace = MaxDim x NRoots\n  TDA       true     # Tamm-Dancoff Approximation\n  IRoot     1        # state of interest for gradient/relaxation\n  Triplets  false    # include triplet states\n  DoQuad    true     # quadrupole transition intensities\nend\n'),
+    BlockTemplate('%cis ... end', 'CIS excited states', '%cis\n  NRoots    10       # number of CIS excited states\n  MaxDim    5        # Davidson subspace = MaxDim x NRoots\n  # MaxCore  2000\nend\n'),
+    BlockTemplate('%rocis ... end', 'ROCIS excited states (XAS/XES)', '%rocis\n  NRoots    10       # number of excited states\n  MaxDim    5        # Davidson subspace = MaxDim x NRoots\n  DoQuad    true     # quadrupole intensities (for XAS/XES)\n  # DoCD    true     # circular dichroism\n  # DoCIS   true     # include CIS correction\nend\n'),
     BlockTemplate('%mrci ... end', 'MRCI/ACPF/AQCC/CEPA reference space', '%mrci\n  CIType    MRCI          # MRCI / ACPF / AQCC / CEPA\n  newblock  1  *          # spin multiplicity block\n    refs cas(2,2) end     # reference space: (N_el, N_orb)\n    nroots  5\n  end\nend\n'),
     BlockTemplate('%casscf ... end', 'CASSCF active space and roots', '%casscf\n  Nel    2       # number of active electrons\n  Norb   2       # number of active orbitals\n  Mult   1       # spin multiplicity (1=singlet, 2=doublet, 3=triplet)\n  nroots 5       # number of roots per multiplicity\n  # Weights = 1,1,1,1,1   # state-average weights\nend\n'),
     BlockTemplate('%mdci ... end', 'DLPNO thresholds (TCutPNO/TCutPairs/TCutMKN)', '%mdci\n  TCutPNO   1e-7   # TightPNO: 1e-7, NormalPNO: 3.3e-7, LoosePNO: 1e-6\n  TCutPairs 1e-5   # TightPNO: 1e-5, NormalPNO: 1e-4,  LoosePNO: 1e-3\n  TCutMKN   1e-4   # TightPNO: 1e-4, NormalPNO: 1e-3,  LoosePNO: 1e-3\nend\n'),

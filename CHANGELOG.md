@@ -8,6 +8,41 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 4.4.4 — 2026-12-24
+
+What was fixed was checked by reading the inputs that the dialogs write and against the ORCA 6.1 manual; no input was run in ORCA.
+
+### Wrong results
+
+- **Wrong results: typing a method name switched settings off** (4.4.3 and earlier). Typing `PBE0` over `CAM-B3LYP` in the Keyword Builder removed the `%tddft` block, and typing `GFN1-XTB` over `XTB2` removed ALPB. r2SCAN0, r2SCANh, wB97X-3c and other newer functionals lost TD-DFT too. Settings now change only when the name is finished. Check for inputs that should be excited-state or solvated and are not.
+- **Wrong results: builder values lost against a copy in the keyword box** (4.4.3 and earlier). With `nroots = 5` or a commented line in a typed `%tddft` block, a new number of roots was not used. Constraints with a comment, or several on one line, and a second scan stayed after "Clear All". The builder's value is now the only one, a commented setting is no longer read as active, and `%scf MaxIter 256` no longer changes the geometry limit. Check inputs made from routes with typed blocks.
+- **Wrong results: `Def2/J` with ZORA, DKH or X2C** (4.4.3 and earlier). The manual says not to use it with them. The builder now writes `SARC/J` or `X2C/J`, also when an old route is applied again, and points out an orbital basis that is not made for the Hamiltonian. The size of the error is not known; redo relativistic RIJCOSX jobs whose input has `Def2/J`.
+- **Wrong results: Search > `UKS` also wrote `BrokenSym 1,1`** (4.4.3 and earlier). `UKS` is now only `UKS`; `BrokenSym` is an entry of its own. Redo open-shell jobs that contain an unwanted `BrokenSym`.
+- **Wrong results: the FOD box with other functionals** (4.4.3 and earlier). `! FOD` is a TPSS/def2-TZVP preset. For other functionals the builder now writes `%scf SmearTemp` with the temperature that belongs to their exact exchange (9000 K for B3LYP), and you can change it. For a functional whose exchange fraction is not known it asks for the temperature. Redo FOD analyses made with another functional.
+- **Wrong results: a new constraint took its value from the old structure** when the molecule was replaced while the builder was open (4.4.3 and earlier). Compare the constraint values in such inputs with the coordinates.
+- **Wrong results: `OptTS TightOpt` and `TightOpt OptH` reopened as a plain optimization** (4.4.3 and earlier). Changing the job to Freq or Single Point left a hidden `OptTS`. Check single points and frequency inputs derived from such a route.
+- **Wrong results: a loaded or edited input lost its structure or settings** (4.4.3 and earlier). After Load and Reset/Refresh, `NewGTO` and `M=` behind the coordinates vanished, coordinates that could not be read were replaced by the molecule in the main window with the file's charge, `%coords` files got a second geometry, `%compound` files were taken apart, a `!QMMM` job became `QM/XTB`, and ONIOM or the internal format of the previous file stayed on. These parts are kept now. What cannot be kept is listed, and Reset/Refresh asks first. Check files that were changed after loading.
+- **Wrong results: edited text kept an old structure without saying so** (4.4.3 and earlier). When you reopen text that you edited by hand and its atoms or coordinates are not those of the molecule, a note says it. The same check now covers atoms changed while the dialog was closed: constraint and QM atom numbers are pointed out, and the new charge of an ONIOM job goes to the whole system.
+- **Wrong results: "Copy Job 1 coordinates" with Job 1 on an xyz file** copied the molecule in the main window (4.4.3 and earlier). The second job now names the same file. Check the geometry of such second jobs.
+- **Wrong results: QM atoms written as `0-3 6` or `0:5` were ignored** and the old region was written (4.4.3 and earlier). Both forms are read now. Text that cannot be read gives a message and no QM region. Check the `QMATOMS` line of ONIOM inputs typed this way.
+- **Wrong results: large charges** beyond ±10 and multiplicities above 10 were cut without a message (4.4.3 and earlier). Check inputs of such systems.
+
+### Other fixes
+
+- **Search**: `def2-TZVP/C`, `def2/J`, `def2/JK` and `AutoAux` no longer replace the orbital basis, and a chosen SCF or optimization threshold replaces the one that is ticked.
+- **Reopened HF, RI-MP2 and DLPNO routes** keep RIJCOSX and `def2/J` and no longer get `RI AutoAux` besides.
+- `MN15` is written as `LibXC(MN15)`, the only form in the manual. `ROCIS` is no longer in the method list; use the `%rocis` template.
+- **Disable RI** writes only `NoRI`. A dispersion correction is switched off for `wB97M-V` and other functionals that have their own, and for wavefunction methods; one that is in a loaded wavefunction route is kept.
+- GFN-xTB and GFN-FF are offered ALPB. CPCM and SMD, which are not for them, are greyed; a route that has one keeps it, with a warning.
+- **Constraints**: a `Position` row cannot be scanned, and the Scan box unlocks its own row after others were removed.
+- `MaxDim` in the `%tddft`, `%cis` and `%rocis` templates is 5; it is a factor of the number of roots, not a dimension.
+- Headings such as `--- Pople ---` cannot be chosen as a basis.
+- **Ghost and dummy atoms** from an XYZ file are written with their symbol (`H:`, `DA`) instead of `*`, which closes the coordinates. An atom without any symbol is refused with a message.
+- **Second job**: an xyz name with a space is replaced as a whole, and a name filled in with "Auto" follows Save As.
+- With ONIOM on, a comment on the first `!` line no longer hides the next ones.
+- A dialog that belongs to the previous project keeps its own molecule.
+- A `settings.json` that cannot be read is kept as `settings.json.unreadable` instead of being overwritten, so presets are not lost.
+
 ## 4.4.3 — 2026-12-23
 
 - **Wrong results: settings on the first line of a block were deleted** (4.4.2 and earlier). `%cpcm smd true` followed by more lines was written as `%cpcm` without `smd true`, so the job was not an SMD job. `%tddft nroots 20`, `%casscf nel 6`, `%scf MaxIter 300`, `%geom inhess read`, `%geom Constraints` and `%geom Scan` lost their first setting in the same way. This happened to blocks typed or pasted in this layout, and to loaded files after Reset/Refresh. The text is kept now, also in the Keyword Builder and when an `end` stands behind the last setting. A value set in the builder, such as the number of roots, replaces the one in the block. Check inputs made this way, first of all `%cpcm` blocks that have `SMDsolvent` but no `smd true`, and `%tddft` blocks without `nroots`, and redo those jobs.

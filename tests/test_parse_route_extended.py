@@ -1325,7 +1325,18 @@ class TestUnoSomoFodOptRotPreview(unittest.TestCase):
         self.assertIn("UNO", self._r(uno_chk=True).split())
 
     def test_fod_emitted(self):
-        self.assertIn("FOD", self._r(fod_chk=True).split())
+        """! FOD stands for TPSS/def2-TZVP; others need their own temperature."""
+        dlg = _make_preview_dialog(method="TPSS", basis="def2-TZVP")
+        dlg.fod_chk = _check(True)
+        self.assertIn("FOD", _route(dlg).split())
+        self.assertNotIn("FOD", self._r(fod_chk=True).split())
+
+    def test_fod_temperature_follows_the_exchange_fraction(self):
+        for method, temperature in (("B3LYP", 9000), ("PBE0", 10000), ("M062X", 15800)):
+            dlg = _make_preview_dialog(method=method)
+            dlg.fod_chk = _check(True)
+            _route(dlg)
+            self.assertIn(f"SmearTemp {temperature}", dlg.preview_str)
 
     def test_none_by_default(self):
         r = self._r()

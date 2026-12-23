@@ -165,3 +165,44 @@ def test_input_encoding_failure_keeps_previous_file(tmp_path):
         loader.write_input(destination, "invalid \ud800")
     assert destination.read_text(encoding="utf-8") == "previous input"
     assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_text_behind_the_coordinates_is_recovered_by_element():
+    basis = 'NewGTO "def2-TZVP" end'
+    text = f"! HF def2-SVP\n* xyz 0 1\nO 0 0 0 {basis}\nH 0 0 1 M=2.014\nH 0 1 0\n*\n"
+    settings, _, notes = loader.parse_input(text, "orca")
+    assert settings["atom_basis"] == {"O": ["Custom", basis]}
+    assert [n for n in notes if n.startswith(loader.LOSS)][0].endswith("atoms: H.")
+
+
+def test_geometry_kept_elsewhere_gets_no_second_one():
+    for text in (
+        "! HF\n%coords\nCTyp xyz\nCharge 0\nMult 1\ncoords\nH 0 0 0\nend\nend\n",
+        "! HF\n* pdbfile 0 1 a.pdb\n",
+        "%compound\nNew_Step\n! HF def2-SVP\n* xyz 0 1\nHe 0 0 0\n*\nStep_End\nend\n",
+    ):
+        settings, rows, _ = loader.parse_input(text, "orca")
+        assert rows == []
+        assert settings["coord_format"] == "None (no coordinates)"
+
+
+def test_inline_compound_is_kept_whole():
+    block = "%compound\nNew_Step\n! HF def2-SVP\n* xyz 0 1\nHe 0 0 0\n*\nStep_End\nend"
+    settings, _, _ = loader.parse_input(f"%maxcore 2000\n{block}\n", "orca")
+    assert settings["adv"] == block
+    assert settings["route"] == ""
+
+
+def test_force_field_qmmm_is_not_an_oniom_job():
+    block = '%qmmm\nQMAtoms {0} end\nORCAFFFilename "a.prms"\nend'
+    text = f"! QMMM HF def2-SVP\n{block}\n* xyz 0 1\nHe 0 0 0\n*\n"
+    settings, _, _ = loader.parse_input(text, "orca")
+    assert not settings["oniom_enabled"]
+    assert settings["adv"] == block
+
+
+def test_a_file_replaces_the_format_and_oniom_of_the_one_before():
+    settings, _, _ = loader.parse_input(ORCA, "orca")
+    assert settings["coord_format"] == "Cartesian (XYZ)"
+    assert settings["oniom_enabled"] is False
+    assert settings["oniom_qm_atoms"] == []

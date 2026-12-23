@@ -11,6 +11,22 @@ MAX_INPUT_BYTES = 16 * 1024 * 1024
 logger = logging.getLogger(__name__)
 BOHR_ANGSTROM = 0.529177210903
 
+OVERRIDE_NOTICE = (
+    "Full input text is authoritative. Edit Preview directly; Reset/Refresh "
+    "regenerates from settings."
+)
+# Notes that start like this name what Reset/Refresh cannot write again.
+LOSS = "Reset/Refresh drops "
+
+
+def atom_label(atom):
+    """The symbol an atom was given in the XYZ Editor or its file, or its element."""
+    if atom.HasProp("custom_symbol"):
+        return atom.GetProp("custom_symbol")
+    if atom.HasProp("xyz_original_symbol") and atom.GetAtomicNum() == 0:
+        return atom.GetProp("xyz_original_symbol")
+    return atom.GetSymbol()
+
 
 def write_input(path, text):
     """Replace an input only after its complete UTF-8 text is staged."""
@@ -161,6 +177,42 @@ def cartesian_rows(lines, gaussian=False):
     return rows
 
 
+def per_atom_text(lines):
+    """What follows the coordinates ("NewGTO ... end", "M=13.003") by symbol.
+
+    Returns ({symbol: text}, symbols): the second lists elements whose atoms do
+    not all have the same text, which the per-atom basis table cannot hold.
+    """
+    found = {}
+    for line in lines:
+        m = re.match(
+            r"\s*([A-Za-z]{1,3}|\d+)\s*(:|-Bq)?((?:[\s,]+[-+\d.eEdD]+){3})(.*)$",
+            line.split("#", 1)[0],
+        )
+        if m:
+            symbol = m[1] + m[2] if m[2] else m[1].title()
+            found.setdefault(symbol, set()).add(" ".join(m[4].split()))
+    shared = {
+        symbol: next(iter(texts))
+        for symbol, texts in found.items()
+        if len(texts) == 1 and texts != {""} and not symbol.isdecimal()
+    }
+    mixed = [
+        symbol for symbol, texts in found.items() if texts != {""} and symbol not in shared
+    ]
+    return shared, sorted(mixed)
+
+
+def split_compound(text):
+    """(text without its inline %compound block, that block or "")."""
+    start = re.search(r"(?im)^[ \t]*%compound\b(?![ \t]*[\"'])", text)
+    if start is None:
+        return text, ""
+    ends = list(re.finditer(r"(?im)^[ \t]*end(?:run)?[ \t]*(?:#.*)?$", text))
+    stop = ends[-1].end() if ends and ends[-1].start() > start.start() else len(text)
+    return text[: start.start()] + text[stop:], text[start.start() : stop]
+
+
 def internal_rows(lines, variables="", orca_internal=False, angle_factor=1.0):
     """Display ordinary Z-matrices without evaluating input as Python code."""
     values = {}
@@ -274,8 +326,19 @@ def parse_input(text, kind, source_path=""):
             r"(?im)^\s*(?:%[a-z]+\b|\*\s*(?:xyz|int|gzmt))", first
         ):
             raise ValueError("No ORCA keywords or coordinate/compound block found.")
+        # The steps of a %compound have routes and coordinates of their own.
+        first, compound = split_compound(first)
+        if compound:
+            route = re.findall(r"(?m)^\s*!\s*(.*)$", first)
         settings.update(
-            route="! " + "\n! ".join(route), nproc=1, second_job_enabled=False
+            route="! " + "\n! ".join(route) if route or not compound else "",
+            nproc=1,
+            second_job_enabled=False,
+            # Not what the previous file or molecule left in the dialog.
+            coord_format="Cartesian (XYZ)",
+            oniom_enabled=False,
+            oniom_qm_atoms=[],
+            atom_basis={},
         )
         pal = re.search(r"(?is)%pal\b(.*?)\bend\b", first)
         nproc = re.search(r"(?i)\bnprocs\s+(\d+)", pal[1]) if pal else None
@@ -320,6 +383,15 @@ def parse_input(text, kind, source_path=""):
                 if geometry[1].lower() == "xyz":
                     try:
                         rows = cartesian_rows(body.splitlines())
+                        shared, mixed = per_atom_text(body.splitlines())
+                        settings["atom_basis"] = {
+                            symbol: ["Custom", extra] for symbol, extra in shared.items()
+                        }
+                        if mixed:
+                            notes.append(
+                                f"{LOSS}the text behind the coordinates (NewGTO, "
+                                f"M= ...) of these atoms: {', '.join(mixed)}."
+                            )
                     except ValueError as exc:
                         notes.append(str(exc))
                 else:
@@ -339,9 +411,18 @@ def parse_input(text, kind, source_path=""):
             notes.append(
                 "No explicit Cartesian geometry was found; the original text is retained."
             )
+            if (
+                compound
+                or re.search(r"(?im)^\s*%compound\b", first)
+                or re.search(r"(?im)^\s*(?:%coords\b|\*\s*(?:pdb|gzmt)file\b)", first)
+            ):
+                # It has its geometry elsewhere; a second one would be wrong.
+                settings["coord_format"] = "None (no coordinates)"
         pre = re.sub(r"(?is)%pal\b.*?\bend\b", "", pre)
         pre = re.sub(r"(?im)^\s*%maxcore\s+\d+[^\n]*", "", pre)
         pre = re.sub(r"(?m)^\s*[!#][^\n]*", "", pre)
+        if compound:
+            pre = f"{pre.strip()}\n{compound}"
         settings.update(adv=pre.strip(), adv_post=post.strip())
         try:
             from .oniom import (
@@ -362,7 +443,9 @@ def parse_input(text, kind, source_path=""):
             qm2_keyword_from_route = _oniom.qm2_keyword_from_route
             strip_qmmm_block = _oniom.strip_qmmm_block
 
-        oniom_parsed = parse_qmmm_block(first)
+        # Without QM/<method> on the route it is a !QMMM job, not this panel's.
+        keyword = qm2_keyword_from_route(settings["route"])
+        oniom_parsed = parse_qmmm_block(first) if keyword else None
         if oniom_parsed is not None:
             settings["oniom_enabled"] = True
             settings["oniom_qm_atoms"] = sorted(oniom_parsed["qm_atoms"])
@@ -372,9 +455,7 @@ def parse_input(text, kind, source_path=""):
                 settings["oniom_total_charge"] = oniom_parsed["charge_total"]
             if oniom_parsed["mult_total"] is not None:
                 settings["oniom_total_mult"] = oniom_parsed["mult_total"]
-            keyword = qm2_keyword_from_route(settings.get("route", ""))
-            if keyword:
-                settings["oniom_qm2"] = keyword
+            settings["oniom_qm2"] = keyword
             settings["adv"] = strip_qmmm_block(settings["adv"]).strip()
             settings["adv_post"] = strip_qmmm_block(settings["adv_post"]).strip()
     else:
@@ -439,6 +520,7 @@ def parse_input(text, kind, source_path=""):
         notes.append(
             "Additional jobs are preserved in the full text; recovered controls describe Job 1."
         )
+        notes.append(f"{LOSS}the additional jobs.")
     if rows:
         length, _angle = coordinate_units(settings.get("route", ""), kind)
         if length != 1.0:
@@ -586,6 +668,9 @@ class InputLoadingMixin:
         self._generated_text = text
         self._text_override = False
         self._input_text_required = False
+        self._reset_losses = []
+        self._text_geometry_unread = False
+        self._override_notice = OVERRIDE_NOTICE
         with QSignalBlocker(self.preview_text):
             self.preview_text.setPlainText(text)
         self.input_settings_widget.setEnabled(True)
@@ -593,13 +678,99 @@ class InputLoadingMixin:
         if self.persistent_settings is not None:
             self.persistent_settings.pop("input_text", None)
 
+    def _text_differs_from_molecule(self):
+        """ "atoms" or "coordinates" when the text has other ones, else "". """
+        mol = self._resolve_live_mol()
+        if mol is None or not mol.GetNumConformers():
+            return ""
+        try:
+            settings, rows, _notes = parse_input(
+                self.preview_text.toPlainText(), self.INPUT_KIND
+            )
+        except ValueError:
+            return ""
+        if not rows:
+            return ""
+
+        def element(label):
+            label = re.sub(r"(?i)(:|-Bq)$", "", label.strip())
+            if label.isdecimal():
+                from rdkit import Chem
+
+                return Chem.GetPeriodicTable().GetElementSymbol(int(label)).upper()
+            return label.upper()
+
+        if [element(row[0]) for row in rows] != [
+            element(atom_label(atom)) for atom in mol.GetAtoms()
+        ]:
+            return "atoms"
+        conf = mol.GetConformer()
+        points = [conf.GetAtomPosition(i) for i in range(len(rows))]
+        there = [(p.x, p.y, p.z) for p in points]
+        here = [row[1:] for row in rows]
+        if "Cartesian" in settings.get("coord_format", "Cartesian"):
+            pairs = zip(there, here)
+            differs = any(math.dist(a, b) > 0.002 for a, b in pairs)
+        else:
+            # Internal coordinates have no orientation: compare distances.
+            differs = any(
+                abs(math.dist(there[i], there[j]) - math.dist(here[i], here[j])) > 0.002
+                for i in range(len(rows))
+                for j in range(min(i, 4))
+            )
+        return "coordinates" if differs else ""
+
+    def _note_text_geometry(self):
+        """Say so when kept text no longer has the main window's structure."""
+        differs = self._text_differs_from_molecule()
+        text = getattr(self, "_override_notice", OVERRIDE_NOTICE)
+        if differs:
+            text += (
+                f"\nThe {differs} in this text are not those of the molecule in "
+                "the main window. Saving writes this text; Reset/Refresh writes "
+                "the molecule."
+            )
+        self.input_notice.setText(text)
+
+    def _confirm_reset(self):
+        """List what Reset/Refresh loses, and ask before losing it."""
+        from PySide6.QtWidgets import QMessageBox
+
+        losses = list(getattr(self, "_reset_losses", []))
+        unread = (
+            getattr(self, "_text_geometry_unread", False)
+            and self._resolve_live_mol() is not None
+        )
+        if unread:
+            losses.append(
+                "The coordinates of this text could not be read. The molecule in "
+                "the main window is written instead, with its own charge and "
+                "multiplicity."
+            )
+        if losses:
+            reply = QMessageBox.question(
+                self,
+                "Reset/Refresh Preview",
+                "\n".join(losses) + "\n\nContinue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return False
+        if unread or (
+            getattr(self, "_text_override", False)
+            and self._text_differs_from_molecule() == "atoms"
+        ):
+            self._charge_signature = None  # the charge was for other atoms
+        return True
+
     def refresh_input_preview(self):
+        if not self._confirm_reset():
+            return
         self._text_override = False
         self._input_text_required = False
         self.input_settings_widget.setEnabled(True)
-        self.input_notice.setText(
-            "Full input text is authoritative. Edit Preview directly; Reset/Refresh regenerates from settings."
-        )
+        self.input_notice.setText(OVERRIDE_NOTICE)
         self.input_notice.hide()
         self.update_preview()
 
@@ -732,10 +903,14 @@ class InputLoadingMixin:
             self._generated_text = self.generate_input_content()
             with QSignalBlocker(self.preview_text):
                 self.preview_text.setPlainText(text)
-            self.input_notice.setText(
-                "Full input text is authoritative. Edit Preview directly; Reset/Refresh regenerates from settings."
-                + ("\n" + "\n".join(notes) if notes else "")
+            self._override_notice = "\n".join([OVERRIDE_NOTICE, *notes])
+            self.input_notice.setText(self._override_notice)
+            self._reset_losses = [note for note in notes if note.startswith(LOSS)]
+            self._text_geometry_unread = (
+                "charge" in settings and not rows and "xyzfile" not in settings
             )
+            state = getattr(self, "_molecule_state", None)
+            self._built_state = state() if state is not None else None
         finally:
             self.ui_ready = True
         self._input_text_edited()

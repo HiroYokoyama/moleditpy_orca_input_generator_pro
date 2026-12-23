@@ -148,6 +148,148 @@ def _user_gave_aux_c(dialog):
     )
 
 
+# Settings of a %-block that a control reads and writes: key -> accepted values.
+_FLAG = r"true|false|1|0"
+_CONTROL_SETTINGS = {
+    "tddft": {"nroots": r"\d+", "iroot": r"\d+", "triplets": _FLAG, "tda": _FLAG},
+    "scf": {
+        "brokensym": r"\d+(?:,\d+)?",
+        "guess": r"pmodel|hueckel|hcore|patom",
+        "smeartemp": r"\d+",
+    },
+    "elprop": {"polar": _FLAG, "hyperpol": _FLAG},
+    "eprnmr": {"gtensor": _FLAG, "dtensor": "ssandso"},
+    "geom": {"calc_hess": _FLAG, "maxiter": "256"},
+}
+
+
+def _setting_pattern(key, value=r"\S+"):
+    return re.compile(
+        rf"(?<!\S){key}(?:\s*=\s*|\s+)({value})(?!\S)", re.IGNORECASE
+    )
+
+
+def _read_setting(block, key, text):
+    """The value ORCA uses for *key* (the last one given), or None."""
+    found = _setting_pattern(key, _CONTROL_SETTINGS[block][key]).findall(text)
+    return found[-1] if found else None
+
+
+def _is_on(value):
+    return value is not None and value.lower() in ("true", "1")
+
+
+def _without_read_settings(name, line, rebuilt):
+    """*line* without the settings a control took over from it."""
+    for key, value in _CONTROL_SETTINGS.get(name, {}).items():
+        if not _setting_pattern(key).search(rebuilt):
+            # No control writes it: only its default may go.
+            if value != _FLAG:
+                continue
+            value = "false|0"
+        line = orca_blocks.without_pattern(line, _setting_pattern(key, value))
+    return line
+
+
+def _without_written_settings(kept, written):
+    """The kept block text without what the controls write themselves."""
+    generated = {}
+    for name, header, units in orca_blocks.iter_blocks(written):
+        generated.setdefault(name, []).extend(
+            line for unit in units or [] if len(unit) == 1 for line in unit
+        )
+    blocks = []
+    for text in kept:
+        for name, header, units in orca_blocks.iter_blocks(text):
+            if units is None:
+                if name not in generated:
+                    blocks.append(header.strip())
+                continue
+            lines = "\n".join(generated.get(name, []))
+            keys = [
+                key
+                for key in _CONTROL_SETTINGS.get(name, {})
+                if _setting_pattern(key).search(lines)
+            ]
+            body = []
+            for unit in units:
+                if len(unit) == 1 and keys:
+                    line = unit[0]
+                    for key in keys:
+                        line = orca_blocks.without_pattern(line, _setting_pattern(key))
+                    if line != unit[0] and not orca_blocks.unit_key([line]):
+                        continue
+                    unit = [line]
+                body.extend(unit)
+            if body:
+                blocks.append(f"%{name}\n" + "\n".join(body) + "\nend")
+    return blocks
+
+
+_CONSTRAINT_TYPES = {
+    "B": ("Distance", 2),
+    "A": ("Angle", 3),
+    "D": ("Dihedral", 4),
+}
+
+
+def _read_constraints(unit):
+    """Read a Constraints or Scan sub-block for the constraint table.
+
+    Returns (rows, rest): the arguments of _add_parsed_constraint, and the
+    entries the table cannot hold. None for any other unit.
+    """
+    text = "\n".join(orca_blocks.without_comments(line) for line in unit)
+    m = re.fullmatch(
+        r"\s*(constraints|scan)\b(.*?)\bend\s*", text, re.IGNORECASE | re.DOTALL
+    )
+    if m is None:
+        return None
+    rows = []
+    if m[1].lower() == "constraints":
+
+        def take(entry):
+            words = entry[0][1:-1].split()
+            if len(words) < 3 or words[-1].upper() != "C":
+                return entry[0]
+            kind, atoms = words[0].upper(), words[1:-1]
+            if kind == "C":
+                rows.append(("Position", " ".join(atoms), "0.0", False))
+                return ""
+            name, count = _CONSTRAINT_TYPES.get(kind, ("", -1))
+            if len(atoms) not in (count, count + 1):
+                return entry[0]
+            # Without a value ORCA keeps the present one.
+            value = atoms[count] if len(atoms) > count else ""
+            rows.append((name, " ".join(atoms[:count]), value, False))
+            return ""
+
+        rest = re.sub(r"\{[^{}]*\}", take, m[2])
+    else:
+        left = []
+        for line in m[2].splitlines():
+            entry = re.fullmatch(
+                r"\s*([BAD])\s+(.*?)\s*=\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*(\d+)\s*",
+                line,
+                re.IGNORECASE,
+            )
+            if entry is None:
+                left.append(line)
+                continue
+            rows.append(
+                (
+                    _CONSTRAINT_TYPES[entry[1].upper()][0],
+                    " ".join(entry[2].split()),
+                    entry[3],
+                    True,
+                    entry[4],
+                    entry[5],
+                )
+            )
+        rest = "\n".join(left)
+    return rows, [line for line in rest.splitlines() if line.strip()]
+
+
 def _compute_route_residual(dialog, route):
     """Record what *route* has that the rebuilt route (preview_str) lost.
 
@@ -172,6 +314,10 @@ def _compute_route_residual(dialog, route):
             continue
         if token.upper() in _LEGACY_ROUTE_TOKENS:
             continue
+        if token.upper() == "FOD" and "SmearTemp" in rebuilt:
+            continue
+        if token.upper() == "DEF2/J" and have & {"SARC/J", "X2C/J"}:
+            continue  # not made for a relativistic Hamiltonian
         if _modern_method_or_basis(token).upper() in have:
             continue
         if token.upper() not in have and token not in dialog._route_passthrough:
@@ -194,11 +340,20 @@ def _compute_route_residual(dialog, route):
             continue
         missing = []
         for unit in units:
+            constraints = _read_constraints(unit) if name == "geom" else None
+            if constraints is not None:
+                if constraints[1]:
+                    opening = unit[0].split()[0]
+                    missing.append([f"  {opening}", *constraints[1], "  end"])
+                continue
             if len(unit) == 1:
                 # "nroots 20 dosoc true": NRoots has a control. Kept here, the
                 # old value would win over a new one set there.
+                rest = _without_read_settings(
+                    name, unit[0], "\n".join(rebuilt_settings.get(name, []))
+                )
                 rest = orca_blocks.without_settings(
-                    unit[0], rebuilt_settings.get(name, [])
+                    rest, rebuilt_settings.get(name, [])
                 )
                 if rest != unit[0] and not orca_blocks.unit_key([rest]):
                     continue
@@ -1390,7 +1545,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         layout.addRow(self.tddft_enable)
 
         self.tddft_nroots = QSpinBox()
-        self.tddft_nroots.setRange(1, 500)
+        self.tddft_nroots.setRange(1, 9999)
         self.tddft_nroots.setValue(10)
         layout.addRow("Number of Roots (NRoots):", self.tddft_nroots)
 
@@ -1403,7 +1558,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         layout.addRow(self.tddft_tda)
 
         self.tddft_iroot = QSpinBox()
-        self.tddft_iroot.setRange(1, 500)
+        self.tddft_iroot.setRange(1, 9999)
         self.tddft_iroot.setValue(1)
         layout.addRow("Root for Polar./Grad. (IRoot):", self.tddft_iroot)
 
@@ -1628,7 +1783,8 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 if c_type == "Position":
                     const_lines.append(f"    {{ {prefix} {idx_str} C }}")
                 else:
-                    const_lines.append(f"    {{ {prefix} {idx_str} {value} C }}")
+                    entry = " ".join(f"{prefix} {idx_str} {value} C".split())
+                    const_lines.append(f"    {{ {entry} }}")
 
         res = ""
         if const_lines:
@@ -2123,7 +2279,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         self.preview_str = self.route_line
 
         extra = self.get_extra_blocks_text()
-        kept_blocks = "\n\n".join(getattr(self, "_route_passthrough_blocks", []))
+        kept_blocks = "\n\n".join(
+            _without_written_settings(
+                getattr(self, "_route_passthrough_blocks", []), extra
+            )
+        )
         extra = "\n\n".join(b for b in (extra, kept_blocks) if b)
         if extra:
             self.preview_str += "\n\n" + extra
@@ -2541,7 +2701,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             # 13. MOREAD (filename is in a separate %moinp "..." directive)
             if tu == "MOREAD":
                 self.moread_chk.setChecked(True)
-                mo_match = re.search(r'%moinp\s+"([^"]+)"', route, re.IGNORECASE)
+                mo_match = re.search(
+                    r'%moinp\s+"([^"]+)"',
+                    orca_blocks.without_comments(route),
+                    re.IGNORECASE,
+                )
                 if mo_match:
                     self.moread_file.setText(mo_match.group(1))
 
@@ -2566,18 +2730,17 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 self.cabs_basis.setCurrentText(_cabs_map[tu])
 
         # --- AFTER THE LOOP ends ---
-        # 11. Detect MaxIter 256 in the whole input string
-        if "MaxIter 256" in route:
-            self.iter256_chk.setChecked(True)
-
-        # 2. Parse Blocks (%geom, %tddft)
+        # 2. Parse Blocks (%geom, %tddft); a commented setting is not one
         # Split by % to get blocks (e.g. ['! ...', '%geom ...', '%scf ...'])
-        block_sections = re.split(r"(?=%[a-zA-Z])", route)
+        block_sections = re.split(
+            r"(?=%[a-zA-Z])", orca_blocks.without_comments(route)
+        )
+        geom_text = ""
         tddft_text = ""  # all %tddft blocks: Apply can leave a second one
         for section in block_sections:
             section = section.strip()
             if not section.startswith("%"):
-                # Check for MaxIter 256 in the ! line or comments just in case
+                # Old routes may have it on the ! line
                 if re.search(r"MaxIter\s+256", section, re.IGNORECASE):
                     self.iter256_chk.setChecked(True)
                 continue
@@ -2599,33 +2762,40 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 if last_end_idx != -1:
                     bcontent = bcontent[:last_end_idx].strip()
 
+            if bname == "geom":
+                geom_text += "\n" + bcontent
+
             if bname == "tddft":
                 self.tddft_enable.setChecked(True)
-                nr = re.search(r"NRoots\s+(\d+)", bcontent, re.IGNORECASE)
-                if nr:
-                    self.tddft_nroots.setValue(int(nr.group(1)))
-                ir = re.search(r"IRoot\s+(\d+)", bcontent, re.IGNORECASE)
-                if ir:
-                    self.tddft_iroot.setValue(int(ir.group(1)))
                 tddft_text += "\n" + bcontent
+                for key, spin in (
+                    ("nroots", self.tddft_nroots),
+                    ("iroot", self.tddft_iroot),
+                ):
+                    value = _read_setting("tddft", key, bcontent)
+                    if value is not None:
+                        spin.setValue(int(value))
                 self.tddft_triplets.setChecked(
-                    re.search(r"\bTriplets\s+true\b", tddft_text, re.IGNORECASE)
-                    is not None
+                    _is_on(_read_setting("tddft", "triplets", tddft_text))
                 )
                 # ORCA's default is TDA on: only an explicit "TDA false"
                 # means full TDDFT. Reading absence as false would rewrite
                 # the block as "TDA false" and change the method.
-                self.tddft_tda.setChecked(
-                    re.search(r"\bTDA\s+false\b", tddft_text, re.IGNORECASE) is None
-                )
+                tda = _read_setting("tddft", "tda", tddft_text)
+                self.tddft_tda.setChecked(tda is None or _is_on(tda))
 
             elif bname == "scf":
-                bs_match = re.search(r"BrokenSym\s+([\d,]+)", bcontent, re.IGNORECASE)
-                if bs_match:
+                spins = _read_setting("scf", "brokensym", bcontent)
+                if spins:
                     self.bs_chk.setChecked(True)
-                    self.bs_spins.setText(bs_match.group(1))
-                guess_match = re.search(r"Guess\s+(\w+)", bcontent, re.IGNORECASE)
-                if guess_match:
+                    self.bs_spins.setText(spins)
+                smearing = _read_setting("scf", "smeartemp", bcontent)
+                if smearing and getattr(self, "fod_temp", None) is not None:
+                    self.fod_chk.setChecked(True)
+                    self._sync_fod_temperature()
+                    self.fod_temp.setValue(int(smearing))
+                guess = _read_setting("scf", "guess", bcontent)
+                if guess:
                     _gmap = {
                         "PMODEL": "PModel",
                         "HUECKEL": "Hueckel",
@@ -2633,88 +2803,29 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                         "PATOM": "PAtom",
                     }
                     self.scf_guess.setCurrentText(
-                        _gmap.get(guess_match.group(1).upper(), "Default")
+                        _gmap.get(guess.upper(), "Default")
                     )
 
             elif bname == "elprop":
-                if re.search(r"\bPolar\s+(true|1)\b", bcontent, re.IGNORECASE):
+                if _is_on(_read_setting("elprop", "polar", bcontent)):
                     self.pol_chk.setChecked(True)
-                if re.search(r"\bHyperpol\s+(true|1)\b", bcontent, re.IGNORECASE):
+                if _is_on(_read_setting("elprop", "hyperpol", bcontent)):
                     self.hyperpol_chk.setChecked(True)
 
             elif bname == "eprnmr":
-                if re.search(r"\bGTensor\s+(true|1)\b", bcontent, re.IGNORECASE):
+                if _is_on(_read_setting("eprnmr", "gtensor", bcontent)):
                     self.epr_chk.setChecked(True)
-                if re.search(r"\bDTensor\s+ssandso\b", bcontent, re.IGNORECASE):
+                if _read_setting("eprnmr", "dtensor", bcontent):
                     self.zfs_chk.setChecked(True)
 
-            elif bname == "geom":
-                if re.search(r"\bCalc_Hess\s+true\b", bcontent, re.IGNORECASE):
-                    self.opt_calcfc.setChecked(True)
-                if re.search(r"MaxIter\s+256", bcontent, re.IGNORECASE):
-                    self.iter256_chk.setChecked(True)
-
-                # Constraints sub-block
-                const_match = re.search(
-                    r"Constraints\s+(.*?)\s+end", bcontent, re.IGNORECASE | re.DOTALL
-                )
-                if const_match:
-                    for line in const_match.group(1).splitlines():
-                        line = line.strip()
-                        if not line:
-                            continue
-                        # { B 0 1 1.5 C } or { C 0 C }
-                        m = re.search(
-                            r"\{\s*(\w)\s+(.*?)\s+C\s*\}", line, re.IGNORECASE
-                        )
-                        if m:
-                            c_type_char = m.group(1).upper()
-                            parts = m.group(2).split()
-                            if parts:
-                                c_type = {
-                                    "B": "Distance",
-                                    "A": "Angle",
-                                    "D": "Dihedral",
-                                    "C": "Position",
-                                }.get(c_type_char, "Distance")
-                                if c_type == "Position":
-                                    idx_str = " ".join(parts)
-                                    val = "0.0"
-                                else:
-                                    val = parts[-1]
-                                    idx_str = " ".join(parts[:-1])
-                                self._add_parsed_constraint(c_type, idx_str, val, False)
-
-                # Scan sub-block
-                scan_match = re.search(
-                    r"Scan\s+(.*?)\s+end", bcontent, re.IGNORECASE | re.DOTALL
-                )
-                if scan_match:
-                    for line in scan_match.group(1).splitlines():
-                        line = line.strip()
-                        if not line:
-                            continue
-                        # B 0 1 = 1.0, 2.0, 10
-                        m = re.search(
-                            r"^([BADC])\s+(.*?)\s*=\s*([^,]+),\s*([^,]+),\s*(\d+)",
-                            line,
-                            re.IGNORECASE,
-                        )
-                        if m:
-                            c_type_char = m.group(1).upper()
-                            idx_str = m.group(2).strip()
-                            start = m.group(3).strip()
-                            end = m.group(4).strip()
-                            steps = m.group(5).strip()
-                            c_type = {
-                                "B": "Distance",
-                                "A": "Angle",
-                                "D": "Dihedral",
-                                "C": "Position",
-                            }.get(c_type_char, "Distance")
-                            self._add_parsed_constraint(
-                                c_type, idx_str, start, True, end, steps
-                            )
+        if _is_on(_read_setting("geom", "calc_hess", geom_text)):
+            self.opt_calcfc.setChecked(True)
+        if _read_setting("geom", "maxiter", geom_text):
+            self.iter256_chk.setChecked(True)
+        for name, _header, units in orca_blocks.iter_blocks(route):
+            for unit in units or [] if name == "geom" else []:
+                for row in (_read_constraints(unit) or ([], []))[0]:
+                    self._add_parsed_constraint(*row)
 
         # Post-parse: restore Scan job type if any scan entries exist in the table
         # (on_scan_checkbox_state_changed skips this while ui_ready=False)

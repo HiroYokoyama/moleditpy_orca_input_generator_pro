@@ -91,6 +91,13 @@ class TestBlockHeaderText(unittest.TestCase):
             ],
         )
 
+    def test_groups_on_one_line_are_separate_units(self):
+        text = "%geom Constraints { B 0 1 C } end Scan B 1 2 = 1, 2, 5 end end"
+        units = next(B.iter_blocks(text))[2]
+        self.assertEqual(
+            units, [["Constraints { B 0 1 C } end"], ["Scan B 1 2 = 1, 2, 5 end"]]
+        )
+
     def test_templates_are_read_to_their_own_end(self):
         for template in B.BLOCK_TEMPLATES:
             with self.subTest(template.name):
@@ -233,6 +240,42 @@ if main_dialog_mod is not None:
                         _words(written).count("end") - _words(block).count("end"), 0
                     )
 
+        def rebuilt(self, block, change=None):
+            """The block text after Apply, and after opening and applying again."""
+            builder = keyword_builder_mod.OrcaKeywordBuilderDialog(
+                None, f"! B3LYP def2-SVP Opt\n{block}"
+            )
+            self.addCleanup(builder.deleteLater)
+            if change:
+                change(builder)
+            once = builder.get_route()
+            builder.parse_route(once)
+            merge = main_dialog_mod.OrcaSetupDialogPro.consolidate_orca_blocks
+            texts = [merge(None, text) for text in (once, builder.get_route())]
+            self.assertEqual(_words(texts[0]), _words(texts[1]))
+            return _words(texts[0])
+
+        def test_new_roots_win_over_the_header_line(self):
+            for block in (
+                "%tddft nroots 20 tda false\n  dosoc true\nend",
+                "%tddft nroots 20 # many\n  tda false\n  dosoc true\nend",
+            ):
+                with self.subTest(block):
+                    words = self.rebuilt(block, lambda b: b.tddft_nroots.setValue(30))
+                    self.assertEqual(words[words.index("nroots") + 1], "30")
+                    self.assertEqual(words[words.index("tda") + 1], "false")
+                    self.assertIn("dosoc", words)
+                    for name in ("nroots", "tda"):
+                        self.assertEqual(words.count(name), 1)
+
+        def test_groups_are_not_doubled(self):
+            for block in (
+                "%geom Constraints { B 0 1 C } end Scan B 1 2 = 1, 2, 5 end end",
+                "%geom Scan # C-O\n  B 1 2 = 1, 2, 5\n  end\nend",
+            ):
+                with self.subTest(block):
+                    self.assertEqual(self.rebuilt(block).count("scan"), 1)
+
     class TestMoleculeEditedWhileOpen(_DialogCase):
         """The window is not modal: the host's molecule changes behind it."""
 
@@ -350,6 +393,21 @@ if main_dialog_mod is not None:
             self.assertIn("Charge_Total 0", text)
             self.assertIn("* xyz 0 1", text)
 
+        def test_charge_is_read_again_when_oniom_is_switched(self):
+            self.smiles("CC(=O)[O-].O")
+            dialog = self.open()
+            dialog.oniom_enable.setChecked(True)
+            dialog.oniom_qm_atoms = {4}
+            dialog.charge_spin.setValue(-2)
+            self.smiles("CC(=O)O.O")
+            dialog.follow_molecule()
+            dialog.oniom_enable.setChecked(False)
+            self.assertIn("* xyz 0 1", dialog.preview_text.toPlainText())
+            self.smiles("CC(=O)[O-].O")
+            dialog.follow_molecule()
+            dialog.oniom_enable.setChecked(True)
+            self.assertIn("Charge_Total -1", dialog.preview_text.toPlainText())
+
     class TestOniomTotalCharge(_DialogCase):
         def reopened(self, charge, before):
             state = {}
@@ -407,6 +465,7 @@ if main_dialog_mod is not None:
                 ("! DLPNO-CCSD(T) def2-TZVP RI", "def2-TZVP/C"),
                 ("! STEOM-DLPNO-CCSD def2-SVP", "def2-SVP/C"),
                 ("! RI-MP2 cc-pVTZ", "cc-pVTZ/C"),
+                ("! HFLD aug-cc-pVDZ", "aug-cc-pVDZ/C"),
                 ("! OO-RI-MP2 aug-cc-pVDZ", "aug-cc-pVDZ/C"),
                 ("! B2PLYP def2-TZVPP RIJCOSX Def2/J", "def2-TZVPP/C"),
                 ("! PWPB95 def2-QZVPP D3BJ", "def2-QZVPP/C"),

@@ -31,6 +31,7 @@ SUBBLOCK_KEYWORDS = {
     "newauxjgto",
     "newauxcgto",
     "newauxjkgto",
+    "newauxgto",
     "newblock",
     "ptsettings",
     "qmatoms",
@@ -115,6 +116,23 @@ def _advance(stack, line):
         ):
             stack.append(word)
     return unmatched
+
+
+def _split_subblocks(line):
+    """*line* cut before every sub-block that follows a finished one.
+
+    "Constraints {...} end Scan ... end" holds two units of a block.
+    """
+    parts = []
+    words = list(_WORD.finditer(_masked(line)))
+    start = 0
+    for k, m in enumerate(words):
+        if k and words[k - 1][0].lower() == "end" and m[0].lower() in SUBBLOCK_KEYWORDS:
+            stack = []
+            if not _advance(stack, line[start : m.start()]) and not stack:
+                parts.append(line[start : m.start()].rstrip())
+                start = m.start()
+    return [*parts, line[start:]]
 
 
 def _header_lines(line):
@@ -291,6 +309,8 @@ def body_units(body_lines):
         if not line.strip():
             i += 1
             continue
+        *finished, line = _split_subblocks(line)
+        units.extend([part] for part in finished)
         stack = []
         _advance(stack, line)
         unit = [line]
@@ -337,8 +357,22 @@ def has_atom_numbers(text):
 
 
 def unit_key(unit):
-    """Whitespace- and case-insensitive identity of a block unit."""
-    return re.sub(r"\s+", "", "\n".join(unit)).lower()
+    """Identity of a block unit: case, whitespace and comments do not count."""
+    code = "\n".join(
+        _QUOTED_OR_COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else "", line)
+        for line in unit
+    )
+    return re.sub(r"\s+", "", code).lower()
+
+
+def without_settings(line, settings):
+    """*line* without the *settings* ("NRoots 20", "TDA false") it holds."""
+    for setting in settings:
+        words = r"\s+".join(re.escape(word) for word in setting.split())
+        found = re.search(rf"(?<!\S){words}(?!\S)", _masked(line), re.IGNORECASE)
+        if words and found:
+            line = line[: found.start()].rstrip() + line[found.end() :]
+    return line
 
 
 class BlockTemplate(NamedTuple):

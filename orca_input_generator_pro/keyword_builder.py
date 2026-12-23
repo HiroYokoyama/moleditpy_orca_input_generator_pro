@@ -97,10 +97,10 @@ _BASES_WITH_MP2FIT = re.compile(
     r"cc-pC?V[DTQ]Z-F12|cc-pV[DTQ]Z-PP-F12", re.IGNORECASE
 )
 
-# Methods with an RI correlation step: DLPNO and bt-PNO, RI-MP2 and its
+# Methods with an RI correlation step: DLPNO, bt-PNO and HFLD, RI-MP2 and its
 # relatives, the ".../RI" F12 methods, and double hybrids.
 _NEEDS_AUX_C = re.compile(
-    r"(?:.*-)?D?LPNO-|bt-PNO-"
+    r"(?:.*-)?D?LPNO-|bt-PNO-|HFLD$"
     r"|(?:.*-)?RI-.*(?:MP2|CEPA|PLYP)|RIJK-?.*MP2|.*/RI$"
     r"|.*2[A-Z]*-?PLYP|(?:rev)?(?:DSD|DOD)-|PWPB95|.*Pr2SCAN\d"
     r"|.*QIDH|.*0-?DH$|.*PP86|(?:LibXC\()?wB97X-2",
@@ -178,10 +178,13 @@ def _compute_route_residual(dialog, route):
             dialog._route_passthrough.append(token)
 
     rebuilt_units = {}
+    rebuilt_settings = {}
     for name, header, units in orca_blocks.iter_blocks(rebuilt):
         keys = rebuilt_units.setdefault(name, set())
         for unit in units if units is not None else [[header]]:
             keys.add(orca_blocks.unit_key(unit))
+            if units is not None and len(unit) == 1:
+                rebuilt_settings.setdefault(name, []).append(unit[0])
 
     for name, header, units in orca_blocks.iter_blocks(route):
         keys = rebuilt_units.get(name, set())
@@ -189,7 +192,19 @@ def _compute_route_residual(dialog, route):
             if orca_blocks.unit_key([header]) not in keys:
                 dialog._route_passthrough_blocks.append(header.strip())
             continue
-        missing = [u for u in units if orca_blocks.unit_key(u) not in keys]
+        missing = []
+        for unit in units:
+            if len(unit) == 1:
+                # "nroots 20 dosoc true": NRoots has a control. Kept here, the
+                # old value would win over a new one set there.
+                rest = orca_blocks.without_settings(
+                    unit[0], rebuilt_settings.get(name, [])
+                )
+                if rest != unit[0] and not orca_blocks.unit_key([rest]):
+                    continue
+                unit = [rest]
+            if orca_blocks.unit_key(unit) not in keys:
+                missing.append(unit)
         if missing:
             body = "\n".join(line for unit in missing for line in unit)
             dialog._route_passthrough_blocks.append(f"%{name}\n{body}\nend")
@@ -2558,6 +2573,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         # 2. Parse Blocks (%geom, %tddft)
         # Split by % to get blocks (e.g. ['! ...', '%geom ...', '%scf ...'])
         block_sections = re.split(r"(?=%[a-zA-Z])", route)
+        tddft_text = ""  # all %tddft blocks: Apply can leave a second one
         for section in block_sections:
             section = section.strip()
             if not section.startswith("%"):
@@ -2591,15 +2607,16 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 ir = re.search(r"IRoot\s+(\d+)", bcontent, re.IGNORECASE)
                 if ir:
                     self.tddft_iroot.setValue(int(ir.group(1)))
+                tddft_text += "\n" + bcontent
                 self.tddft_triplets.setChecked(
-                    re.search(r"\bTriplets\s+true\b", bcontent, re.IGNORECASE)
+                    re.search(r"\bTriplets\s+true\b", tddft_text, re.IGNORECASE)
                     is not None
                 )
                 # ORCA's default is TDA on: only an explicit "TDA false"
                 # means full TDDFT. Reading absence as false would rewrite
                 # the block as "TDA false" and change the method.
                 self.tddft_tda.setChecked(
-                    re.search(r"\bTDA\s+false\b", bcontent, re.IGNORECASE) is None
+                    re.search(r"\bTDA\s+false\b", tddft_text, re.IGNORECASE) is None
                 )
 
             elif bname == "scf":

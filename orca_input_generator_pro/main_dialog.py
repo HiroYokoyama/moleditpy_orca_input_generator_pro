@@ -1181,18 +1181,24 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         except Exception as _e:
             logging.warning("charge signature failed: %s", _e)
             return
-        if signature == getattr(self, "_charge_signature", None):
-            return
-        if (
+        oniom_on = (
             getattr(self, "oniom_enable", None) is not None
             and self.oniom_enable.isChecked()
+        )
+        if signature == getattr(self, "_charge_signature", None) and (
+            oniom_on or not getattr(self, "_main_spins_outdated", False)
         ):
+            return
+        if oniom_on:
             # The main spins describe the QM region here; what the molecule
             # says is the charge and multiplicity of the whole system.
             self._charge_signature = signature
+            self._main_spins_outdated = True  # read again once ONIOM is off
             self.oniom_total_charge_spin.setValue(sum(atom[1] for atom in signature))
             self.oniom_total_mult_spin.setValue(1 + sum(atom[2] for atom in signature))
             return
+        self._main_spins_outdated = False
+        self._oniom_totals_seeded = False  # the totals were those of other atoms
         self.calc_initial_charge_mult()
 
     def update_preview(self):

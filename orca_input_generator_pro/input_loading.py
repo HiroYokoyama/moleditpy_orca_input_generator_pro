@@ -770,9 +770,7 @@ class InputLoadingMixin:
         self._text_override = False
         self._input_text_required = False
         self.input_settings_widget.setEnabled(True)
-        self.input_notice.setText(
-            OVERRIDE_NOTICE
-        )
+        self.input_notice.setText(OVERRIDE_NOTICE)
         self.input_notice.hide()
         self.update_preview()
 

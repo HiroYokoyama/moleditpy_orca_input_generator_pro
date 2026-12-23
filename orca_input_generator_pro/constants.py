@@ -28,7 +28,7 @@ ALL_ORCA_METHODS = [
     "M06",
     "M062X",
     "M06L",
-    "MN15",
+    "LibXC(MN15)",
     "mPW2PLYP",
     "O3LYP",
     "OPBE",
@@ -120,7 +120,6 @@ ALL_ORCA_METHODS = [
     "RI-CEPA/1-F12",
     "RI-MP2",
     "RIJKMP2",
-    "ROCIS",
     "RI-SCS-MP2",
     "RI-SOS-MP2",
     "RIJK-MP2",
@@ -656,6 +655,7 @@ LEGACY_METHOD_ALIASES = {
     "M06-2X": "M062X",
     "M06-L": "M06L",
     "LC-WPBE": "LC-PBE",
+    "MN15": "LibXC(MN15)",
     "DLPNO-EOM-CCSD": "bt-PNO-EOM-CCSD",
     "SCAN": "SCANfunc",
 }
@@ -3461,7 +3461,12 @@ ORCA_SEARCH_CATALOG = [
     KeywordEntry(
         "Properties / Advanced",
         "UKS",
-        "Unrestricted Kohn-Sham for broken-symmetry singlet states",
+        "Unrestricted Kohn-Sham (plain UKS, no broken symmetry)",
+    ),
+    KeywordEntry(
+        "Properties / Advanced",
+        "BrokenSym",
+        "Broken-symmetry calculation (UKS and %scf BrokenSym)",
     ),
     KeywordEntry(
         "Properties / Advanced",

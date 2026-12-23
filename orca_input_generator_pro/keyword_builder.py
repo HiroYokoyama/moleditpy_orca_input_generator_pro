@@ -342,10 +342,7 @@ def _compute_route_residual(dialog, route):
         for unit in units:
             constraints = _read_constraints(unit) if name == "geom" else None
             if constraints is not None:
-                if constraints[1]:
-                    opening = unit[0].split()[0]
-                    missing.append([f"  {opening}", *constraints[1], "  end"])
-                continue
+                continue  # in the table, or in _kept_constraints
             if len(unit) == 1:
                 # "nroots 20 dosoc true": NRoots has a control. Kept here, the
                 # old value would win over a new one set there.
@@ -363,6 +360,102 @@ def _compute_route_residual(dialog, route):
         if missing:
             body = "\n".join(line for unit in missing for line in unit)
             dialog._route_passthrough_blocks.append(f"%{name}\n{body}\nend")
+
+
+# Fraction of Hartree-Fock exchange, for the FOD temperature.
+_HF_EXCHANGE = {
+    **dict.fromkeys(
+        (
+            "TPSS", "PBE", "REVPBE", "BLYP", "BP", "BP86", "PW91", "OPBE", "M06L",
+            "B97M-V", "B97-3C", "R2SCAN", "R2SCAN-3C", "SCANFUNC",
+        ),
+        0.0,
+    ),
+    "TPSSH": 0.10,
+    "R2SCANH": 0.10,
+    "B3LYP": 0.20,
+    "B3PW91": 0.20,
+    "M06": 0.27,
+    "PBE0": 0.25,
+    "REVPBE0": 0.25,
+    "R2SCAN0": 0.25,
+    "BHANDHLYP": 0.50,
+    "R2SCAN50": 0.50,
+    "M062X": 0.54,
+}
+
+
+def _fod_temperature(method):
+    """The manual's 5000 K + 20000 K x (HF exchange), or 0 when not known."""
+    exchange = _HF_EXCHANGE.get(method.strip().upper())
+    return 0 if exchange is None else round(5000 + 20000 * exchange)
+
+
+def _fod_is_preset(method, basis, temperature):
+    """True for what "! FOD" itself stands for: TPSS/def2-TZVP at 5000 K."""
+    if not method.strip():
+        return True
+    return (
+        method.strip().upper() == "TPSS"
+        and basis.strip().lower() == "def2-tzvp"
+        and temperature in (0, 5000)
+    )
+
+
+# Solvation models the xtb program does not have.
+_NOT_FOR_XTB = ("CPCM", "SMD", "CPC(Water) (Short)")
+
+
+def _is_xtb(method):
+    """True for the GFN methods, which have their own solvation models."""
+    method = method.strip().upper()
+    return "XTB" in method or method.startswith("GFN")
+
+
+def _runs_xtb_program(method):
+    """True when ORCA hands the job to the xtb program (no CPCM or SMD)."""
+    method = method.strip().upper()
+    return _is_xtb(method) and not method.startswith(("NATIVE-", "G-XTB"))
+
+
+def _has_own_dispersion(method, category):
+    """True where ORCA's manual rules out a D3/D4 correction on top."""
+    method = method.strip().upper()
+    if method.endswith("-V") or re.search(r"-D[34]", method):
+        return True
+    if method in ("HF", "UHF", "ROHF"):
+        return False
+    return "Wavefunction" in category
+
+
+_RELATIVISTIC_BASIS = {
+    "ZORA": re.compile(r"ZORA", re.IGNORECASE),
+    "DKH": re.compile(r"DKH|-DK|ANO-RCC", re.IGNORECASE),
+    "X2C": re.compile(r"X2C", re.IGNORECASE),
+}
+
+
+def _ri_is_off(dialog):
+    nori = getattr(dialog, "nori_chk", None)
+    return nori is not None and nori.isChecked()
+
+
+def _coulomb_aux(relativistic):
+    """The Coulomb fitting basis; def2/J is not for relativistic Hamiltonians."""
+    if relativistic == "X2C":
+        return "X2C/J"
+    return "Def2/J" if relativistic == "None" else "SARC/J"
+
+
+# Keywords that say what the job does. One left over from the route must not
+# outlive a new choice of the job type.
+_JOB_TOKENS = {
+    "OPT", "TIGHTOPT", "VERYTIGHTOPT", "LOOSEOPT", "COPT", "OPTTS", "OPTH",
+    "FREQ", "NUMFREQ", "ANFREQ", "GOAT", "MD", "IRC", "NMR", "ENGRAD", "NUMGRAD",
+    "ESD(ABS)", "ESD(FLUOR)", "NEB", "NEB-CI", "NEB-TS", "FAST-NEB-TS",
+    "LOOSE-NEB-TS", "TIGHT-NEB-TS", "ZOOM-NEB", "ZOOM-NEB-CI", "ZOOM-NEB-TS",
+    "NEB-IDPP",
+}
 
 
 def _restrict_solvents_to_model(dialog, model):
@@ -509,6 +602,10 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             "font-weight: bold; color: blue; font-size: 14px;"
         )
         preview_layout.addWidget(self.preview_label)
+        self.route_warning = QLabel()
+        self.route_warning.setWordWrap(True)
+        self.route_warning.setStyleSheet("color: #B45309;")
+        preview_layout.addWidget(self.route_warning)
         preview_group.setLayout(preview_layout)
         layout.addWidget(preview_group)
 
@@ -582,12 +679,9 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             self.constraint_table.setItem(row, 5, create_centered_item(end))
             self.constraint_table.setItem(row, 6, create_centered_item(steps))
 
-            def sync_scan_state(r=row, chk=chk_scan):
-                self.on_scan_checkbox_state_changed(r, chk)
-                self.update_preview()
-
-            chk_scan.stateChanged.connect(sync_scan_state)
-            sync_scan_state()
+            OrcaKeywordBuilderDialog._follow_scan_checkbox(
+                self, row, c_type, chk_widget, chk_scan
+            )
 
     def store_state(self):
         self._saved_state = {}
@@ -598,7 +692,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 self._saved_state[name] = widget.isChecked()
             elif isinstance(widget, QSpinBox):
                 self._saved_state[name] = widget.value()
+        self._saved_wf_rijcosx = getattr(self, "_wf_rijcosx", False)
         self._saved_constraints = self._capture_constraints()
+        self._saved_kept_constraints = dict(
+            getattr(self, "_kept_constraints", None) or {}
+        )
         self._saved_extra_keywords = list(
             getattr(self, "_search_extra_keywords", [])
         )
@@ -634,8 +732,10 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 widget.setChecked(val)
             elif isinstance(widget, QSpinBox):
                 widget.setValue(val)
+        self._wf_rijcosx = getattr(self, "_saved_wf_rijcosx", False)
         if getattr(self, "_saved_constraints", None) is not None:
             self._restore_constraints(self._saved_constraints)
+            self._kept_constraints = dict(self._saved_kept_constraints)
         if getattr(self, "_saved_extra_keywords", None) is not None:
             self._search_extra_keywords = list(self._saved_extra_keywords)
             self._route_passthrough = list(self._saved_passthrough)
@@ -753,6 +853,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             self, "_applying_orca_version", False
         ):
             self._drop_extra_family(family)
+            if family == "job":
+                self._route_passthrough = [
+                    kw for kw in self._route_passthrough
+                    if kw.upper() not in _JOB_TOKENS
+                ]
 
     def _reclaim_extra_keywords(self, version):
         """Move parked keywords back into controls that accept them."""
@@ -816,6 +921,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 "wB97X-D3",
                 "wB97X-D4",
                 "wB97X-V",
+                "wB97X-3c",
+                "wB97M-D4rev",
+                "wB97X-D4rev",
+                "wr2SCAN",
+                "COACH",
             ]
         ]:
             return "DFT (Range-Separated)"
@@ -828,6 +938,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 "DSD-PBEP86",
                 "mPW2PLYP",
                 "PWPB95",
+                "B2NC-PLYP",
+                "Pr2SCAN50",
+                "Pr2SCAN69",
+                "kPr2SCAN50",
+                "wPr2SCAN50",
             ]
         ]:
             return "DFT (Double Hybrid)"
@@ -854,6 +969,13 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 "PW91",
                 "r2SCAN",
                 "r2SCAN-3c",
+                "r2SCAN0",
+                "r2SCAN50",
+                "r2SCANh",
+                "B3LYP-3c",
+                "ADFT",
+                "PZ81",
+                "SKALA",
                 "revPBE",
                 "revPBE0",
                 "SCANfunc",
@@ -883,7 +1005,10 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 "RI-MP2",
                 "RI-SCS-MP2",
                 "RI-SOS-MP2",
-                "ROCIS",
+                "RIJK-MP2",
+                "RIJKMP2",
+                "RIJK-OO-MP2",
+                "RIJK-SCS-MP2",
                 "ROHF",
                 "SCS-MP2",
                 "SCS-MP3",
@@ -943,6 +1068,8 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             m.upper()
             for m in [
                 "AM1",
+                "g-xTB",
+                "SURFF",
                 "GFN-FF",
                 "GFN0-XTB",
                 "GFN1-XTB",
@@ -1002,6 +1129,13 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         m_completer.setCaseSensitivity(QtCore.Qt.CaseSensitivity.CaseInsensitive)
         m_completer.setFilterMode(QtCore.Qt.MatchFlag.MatchContains)
         self.method_name.setCompleter(m_completer)
+        # What a half-typed name rules out must not be switched off.
+        self._method_typing = False
+        line_edit = self.method_name.lineEdit()
+        if line_edit is not None:
+            line_edit.textEdited.connect(lambda _text: self._on_method_typed())
+            line_edit.editingFinished.connect(lambda: self._finish_method_typing())
+        self.method_name.activated.connect(lambda _i: self._finish_method_typing())
         self.update_method_list()
         layout.addRow("Method:", self.method_name)
 
@@ -1056,6 +1190,9 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             "IGLO-III",
         ]
         self.basis_set.addItems(basis_groups)
+        for heading in basis_groups:
+            if heading.startswith("---"):
+                _set_combo_item_enabled(self.basis_set, heading, False)
         b_completer = QCompleter(ALL_ORCA_BASIS_SETS, self)
         b_completer.setCaseSensitivity(QtCore.Qt.CaseSensitivity.CaseInsensitive)
         b_completer.setFilterMode(QtCore.Qt.MatchFlag.MatchContains)
@@ -1083,6 +1220,15 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
 
         self.tab_method.setLayout(layout)
 
+    def _on_method_typed(self):
+        self._method_typing = True
+
+    def _finish_method_typing(self):
+        """Apply what the finished method name rules out (TD-DFT, ALPB, RI)."""
+        if getattr(self, "_method_typing", False) is True:
+            self._method_typing = False
+            self.update_preview()
+
     def update_method_list(self):
         mtype = self.method_type.currentText()
         current_text = self.method_name.currentText()
@@ -1104,7 +1250,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                     "M06",
                     "M062X",
                     "M06L",
-                    "MN15",
+                    "LibXC(MN15)",
                     "O3LYP",
                     "OPBE",
                     "PBE",
@@ -1153,7 +1299,6 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                     "UHF",
                     "MP2",
                     "MP3",
-                    "ROCIS",
                     "DLPNO-MP2",
                     "DLPNO-SCS-MP2",
                     "DLPNO-SOS-MP2",
@@ -1486,6 +1631,18 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         layout.addRow(self.uno_chk)
         self.fod_chk = QCheckBox("FOD (Fractional Occupation Density)")
         layout.addRow(self.fod_chk)
+        self.fod_temp = QSpinBox()
+        self.fod_temp.setRange(0, 100000)
+        self.fod_temp.setSuffix(" K")
+        self.fod_temp.setSpecialValueText("Not known for this functional")
+        self.fod_temp.setToolTip(
+            "Electronic temperature (%scf SmearTemp): 5000 K + 20000 K x "
+            "fraction of HF exchange, filled in for the common functionals.\n"
+            "TPSS/def2-TZVP is what ! FOD stands for and is written that way."
+        )
+        self._fod_method = None
+        self._fod_auto = 0
+        layout.addRow("FOD temperature:", self.fod_temp)
 
         layout.addRow(QLabel("— Output Verbosity —"))
         self.print_level = QComboBox()
@@ -1663,13 +1820,25 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         self.selection_label.setText(f"Selected atoms: {txt}")
         self.btn_add_const.setEnabled(can_add)
 
+    def _use_live_molecule(self):
+        """Take the molecule the main dialog writes; it may be a new one."""
+        parent = getattr(self, "parent", None)
+        dialog = parent() if callable(parent) else None
+        resolve = getattr(dialog, "_resolve_live_mol", None)
+        if resolve is not None:
+            self.mol = resolve() or self.mol
+
     def add_constraint(self):
+        OrcaKeywordBuilderDialog._use_live_molecule(self)
         n = len(self.selected_atoms)
         if n == 0 or not self.mol:
             return
 
         indices = tuple(self.selected_atoms)
         conf = self.mol.GetConformer()
+        if max(indices) >= self.mol.GetNumAtoms():
+            self.clear_selection()  # picked in a larger molecule
+            return
 
         val = 0.0
         c_type = ""
@@ -1716,12 +1885,9 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         self.constraint_table.setItem(row, 5, end_item)
         self.constraint_table.setItem(row, 6, steps_item)
 
-        def sync_scan_state():
-            self.on_scan_checkbox_state_changed(row, chk_scan)
-            self.update_preview()
-
-        chk_scan.stateChanged.connect(sync_scan_state)
-        sync_scan_state()
+        OrcaKeywordBuilderDialog._follow_scan_checkbox(
+            self, row, c_type, chk_widget, chk_scan
+        )
 
         self.selected_atoms = []
         self.update_selection_display()
@@ -1734,6 +1900,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         self.update_preview()
 
     def clear_all_constraints(self):
+        self._kept_constraints = {}
         self.constraint_table.setRowCount(0)
         self.update_preview()
 
@@ -1759,7 +1926,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             chk_scan = chk_widget.findChild(QCheckBox)
             if not chk_scan:
                 continue
-            is_scan = chk_scan.isChecked()
+            is_scan = chk_scan.isChecked() and c_type != "Position"
 
             prefix = {
                 "Position": "C",
@@ -1785,6 +1952,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 else:
                     entry = " ".join(f"{prefix} {idx_str} {value} C".split())
                     const_lines.append(f"    {{ {entry} }}")
+
+        # Entries the table has no row for, such as "{ X 5 C }".
+        kept = getattr(self, "_kept_constraints", None) or {}
+        const_lines += [f"    {line.strip()}" for line in kept.get("constraints", [])]
+        scan_lines += [f"    {line.strip()}" for line in kept.get("scan", [])]
 
         res = ""
         if const_lines:
@@ -1847,6 +2019,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             self.keepdens_chk,
             self.keepints_chk,
             self.tddft_enable,
+            self.fod_temp,
             self.tddft_nroots,
             self.tddft_triplets,
             self.tddft_tda,
@@ -1903,35 +2076,51 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         is_semi = "Semi-Empirical" in mtype
         is_3c = "3C" in method_text.upper()
         no_basis = is_semi or is_3c
+        typing = getattr(self, "_method_typing", False) is True
 
         # Disable Basis Set, Aux Basis, and Dispersion for semi-empirical and 3c
         # (3c has D3 built-in; semi-empirical has own dispersion or none)
         self.basis_set.setEnabled(not no_basis)
         self.aux_basis.setEnabled(not no_basis)
-        self.dispersion.setEnabled(not no_basis)
+        self.dispersion.setEnabled(
+            not no_basis and not _has_own_dispersion(method_text, mtype)
+        )
 
         # Handling RI / RIJCOSX
         if is_semi:
             self.rijcosx.setEnabled(False)
-            self.rijcosx.setChecked(False)
+            if not typing:
+                self.rijcosx.setChecked(False)
             self.rijcosx.setText("RIJCOSX (N/A for semi-empirical)")
         elif is_3c:
             self.rijcosx.setEnabled(False)
-            self.rijcosx.setChecked(False)
+            if not typing:
+                self.rijcosx.setChecked(False)
             self.rijcosx.setText("RIJCOSX (built-in for 3c methods)")
         else:
-            self.rijcosx.setEnabled(True)
-            if "Wavefunction" in mtype:
+            self.rijcosx.setEnabled(not _ri_is_off(self))
+            if "Wavefunction" in mtype and getattr(self, "_wf_rijcosx", False) is True:
+                self.rijcosx.setText("RIJCOSX (as in the route)")
+            elif "Wavefunction" in mtype:
                 self.rijcosx.setText("RI Approximation (! RI ...)")
             else:
                 self.rijcosx.setText("RIJCOSX (Speed up Hybrid DFT)")
 
         # 2. Solvation
         # ALPB is xTB-only in ORCA 6 — auto-reset if a non-semi-empirical method is set
-        if "XTB" not in method_text.upper() and self.solv_model.currentText() == "ALPB":
+        if (
+            not typing
+            and not _is_xtb(method_text)
+            and self.solv_model.currentText() == "ALPB"
+        ):
             self.solv_model.blockSignals(True)
             self.solv_model.setCurrentText("None")
             self.solv_model.blockSignals(False)
+
+        for model in _NOT_FOR_XTB:
+            _set_combo_item_enabled(
+                self.solv_model, model, not _runs_xtb_program(method_text)
+            )
 
         solv = self.solv_model.currentText()
         is_solvated = solv != "None"
@@ -1957,12 +2146,19 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         is_dlpno = "DLPNO" in method_text.upper()
         self.pno_preset.setEnabled(is_dlpno)
 
-        # 4. TD-DFT tab: only valid for DFT / HF-MP2 (not CC, MR, semi-empirical)
-        tddft_ok = "DFT" in mtype or "HF/MP2" in mtype
+        # 4. TD-DFT tab: not for CC, MR or semi-empirical methods. A name this
+        # table does not know may well be a functional.
+        tddft_ok = not any(
+            word in mtype for word in ("Coupled", "Multireference", "Semi-Empirical")
+        )
         tab_idx = self.tabs.indexOf(self.tab_tddft)
         if tab_idx >= 0:
             self.tabs.setTabEnabled(tab_idx, tddft_ok)
-            if not tddft_ok and getattr(self, "tddft_enable", None) is not None:
+            if (
+                not tddft_ok
+                and not typing
+                and getattr(self, "tddft_enable", None) is not None
+            ):
                 self.tddft_enable.blockSignals(True)
                 self.tddft_enable.setChecked(False)
                 self.tddft_enable.blockSignals(False)
@@ -2009,10 +2205,74 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 cb.blockSignals(False)
         self.update_preview()
 
+    def _sync_fod_temperature(self):
+        """Follow the functional, unless a temperature was typed or read."""
+        method = self.method_name.currentText()
+        if method == self._fod_method:
+            return
+        previous, self._fod_auto = self._fod_auto, _fod_temperature(method)
+        self._fod_method = method
+        if self.fod_temp.value() == previous:
+            self.fod_temp.blockSignals(True)
+            self.fod_temp.setValue(self._fod_auto)
+            self.fod_temp.blockSignals(False)
+
+    def _fod_smear_temperature(self):
+        """What to write as %scf SmearTemp for the FOD box, 0 for nothing."""
+        if not self.fod_chk.isChecked():
+            return 0
+        method = self.method_name.currentText()
+        spin = getattr(self, "fod_temp", None)
+        temperature = _fod_temperature(method) if spin is None else spin.value()
+        if _fod_is_preset(method, self.basis_set.currentText(), temperature):
+            return 0
+        return temperature
+
+    def _route_warnings(self):
+        """What the manual advises against in the present selection."""
+        method = self.method_name.currentText()
+        basis = self.basis_set.currentText()
+        rel = self.relativistic.currentText()
+        solv = self.solv_model.currentText()
+        warnings = []
+        wanted = _RELATIVISTIC_BASIS.get("DKH" if rel == "DKH2" else rel)
+        if (
+            wanted is not None
+            and basis.strip()
+            and self.basis_set.isEnabled()
+            and not wanted.search(basis)
+            and not any(k.casefold() == "decontract" for k in _kept_keywords(self))
+        ):
+            warnings.append(
+                f"{rel} needs an all-electron basis made for it, for example "
+                + {
+                    "ZORA": "ZORA-def2-TZVP",
+                    "X2C": "x2c-TZVPall",
+                }.get(rel, "DKH-def2-TZVP")
+                + f"; {basis} is not one."
+            )
+        if solv in _NOT_FOR_XTB and _runs_xtb_program(method):
+            warnings.append(
+                f"{method} is run by the xtb program, which has ALPB but not "
+                f"{solv.split('(')[0]}."
+            )
+        if (
+            self.fod_chk.isChecked()
+            and self.fod_temp.value() == 0
+            and not _fod_is_preset(method, basis, 0)
+        ):
+            warnings.append(
+                f"No FOD analysis is written: the temperature for {method} is "
+                "not known. Set it on the Advanced tab."
+            )
+        return warnings
+
     def update_preview(self):
         if not getattr(self, "ui_ready", False):
             return
         self.update_ui_state()
+        if getattr(self, "fod_temp", None) is not None:
+            self._sync_fod_temperature()
 
         route_parts = ["!"]
         autoaux_for_j = False  # AutoAux stands in for the chosen Def2/J
@@ -2058,14 +2318,27 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 )
 
             # RIJCOSX / RI
-            if self.rijcosx.isEnabled() and self.rijcosx.isChecked():
-                if "Wavefunction" in mtype:
+            coulomb_aux = _coulomb_aux(self.relativistic.currentText())
+            if (
+                self.rijcosx.isEnabled()
+                and self.rijcosx.isChecked()
+                and not _ri_is_off(self)
+            ):
+                if (
+                    "Wavefunction" in mtype
+                    and getattr(self, "_wf_rijcosx", False) is not True
+                ):
                     route_parts.append("RI")
                     # Def2/J and Def2/JK are Coulomb-only auxiliaries — wrong for WF RI
                     # correlation. Use exact comparison so "Auto (Def2/J, etc)" falls
                     # through to aux_c below rather than being mapped to AutoAux.
                     if aux in ("Def2/J", "Def2/JK"):
-                        if not user_aux_c:
+                        if method.upper() in ("HF", "UHF", "ROHF"):
+                            # No correlation part to fit.
+                            route_parts.append(
+                                coulomb_aux if aux == "Def2/J" else aux
+                            )
+                        elif not user_aux_c:
                             route_parts.append("AutoAux")
                     elif aux == "AutoAux":
                         route_parts.append("AutoAux")
@@ -2077,14 +2350,12 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                     elif "Def2/JK" in aux:
                         route_parts.append("Def2/JK")
                     elif "Def2/J" in aux:
-                        route_parts.append("Def2/J")
+                        route_parts.append(coulomb_aux)
                     elif "AutoAux" in aux:
                         route_parts.append("AutoAux")
             if aux_c and "AutoAux" not in route_parts:
                 route_parts.append(aux_c)
-            autoaux_for_j = bool(
-                aux_c and aux != "AutoAux" and "AutoAux" in route_parts
-            )
+            autoaux_for_j = aux != "AutoAux" and "AutoAux" in route_parts
 
         # Job Type and Opt Options
         job_txt = self.job_type.currentText()
@@ -2226,7 +2497,14 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             route_parts.append("UCO")
         if self.uno_chk.isChecked():
             route_parts.append("UNO")
-        if self.fod_chk.isChecked():
+        fod_preset = self.fod_chk.isChecked() and _fod_is_preset(
+            method,
+            basis,
+            0
+            if getattr(self, "fod_temp", None) is None
+            else self.fod_temp.value(),
+        )
+        if fod_preset:
             route_parts.append("FOD")
 
         # Output verbosity
@@ -2260,7 +2538,14 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             route_parts.append("MOREAD")
 
         for keyword in _kept_keywords(self):
-            if autoaux_for_j and keyword.casefold() in ("def2/j", "def2/jk"):
+            if autoaux_for_j and keyword.casefold() in (
+                "def2/j", "def2/jk", "sarc/j", "x2c/j",
+            ):
+                continue
+            if keyword.upper() == "FOD" and (
+                not self.fod_chk.isChecked()
+                or OrcaKeywordBuilderDialog._fod_smear_temperature(self)
+            ):
                 continue
             if _SOLVENT_KEYWORD.fullmatch(keyword) and any(
                 _SOLVENT_KEYWORD.fullmatch(part) for part in route_parts
@@ -2289,6 +2574,10 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             self.preview_str += "\n\n" + extra
 
         self.preview_label.setText(self.preview_str)
+        if getattr(self, "route_warning", None) is not None:
+            warnings = self._route_warnings()
+            self.route_warning.setText("\n".join(warnings))
+            self.route_warning.setVisible(bool(warnings))
         # (Live sync to parent removed by request)
 
     def get_route(self):
@@ -2324,6 +2613,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             guess = self.scf_guess.currentText()
             if guess != "Default":
                 blocks.append(f"%scf\n  Guess {guess}\nend")
+
+        # 2b-1. FOD with another functional than the one ! FOD stands for
+        smearing = OrcaKeywordBuilderDialog._fod_smear_temperature(self)
+        if smearing:
+            blocks.append(f"%scf\n  SmearTemp {smearing}\nend")
 
         # 2b-2. Properties ORCA takes in a block, not as a simple keyword
         elprop = []
@@ -2422,6 +2716,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         self.uco_chk.setChecked(False)
         self.uno_chk.setChecked(False)
         self.fod_chk.setChecked(False)
+        if getattr(self, "fod_temp", None) is not None:
+            self.fod_temp.setValue(0)
+            self._fod_method, self._fod_auto = None, 0
+        self._wf_rijcosx = False
+        self._method_typing = False
         self.pol_chk.setChecked(False)
         self.hyperpol_chk.setChecked(False)
         self.epr_chk.setChecked(False)
@@ -2491,7 +2790,16 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 continue
 
             # 2. Job Types
-            if tu in ["OPT", "TIGHTOPT", "VERYTIGHTOPT", "LOOSEOPT"]:
+            job_now = self.job_type.currentText()
+            if tu in ["TIGHTOPT", "VERYTIGHTOPT", "LOOSEOPT"] and any(
+                word in job_now for word in ("OptTS", "OptH", "NEB", "GOAT")
+            ):
+                pass  # only the threshold of that job
+            elif tu in ("FREQ", "NUMFREQ") and any(
+                word in job_now for word in ("OptTS", "OptH")
+            ):
+                pass  # no combined entry; kept in the route beside it
+            elif tu in ["OPT", "TIGHTOPT", "VERYTIGHTOPT", "LOOSEOPT"]:
                 if self.job_type.currentText() == "Frequency Only (Freq)":
                     self.job_type.setCurrentText("Optimization + Freq (Opt Freq)")
                 else:
@@ -2730,6 +3038,13 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 self.cabs_basis.setCurrentText(_cabs_map[tu])
 
         # --- AFTER THE LOOP ends ---
+        # HF, MP2 or DLPNO on top of a RIJCOSX SCF: not the same as "RI".
+        self._wf_rijcosx = any(t.upper() == "RIJCOSX" for t in tokens) and (
+            "Wavefunction"
+            in OrcaKeywordBuilderDialog.get_inferred_category(
+                self, self.method_name.currentText()
+            )
+        )
         # 2. Parse Blocks (%geom, %tddft); a commented setting is not one
         # Split by % to get blocks (e.g. ['! ...', '%geom ...', '%scf ...'])
         block_sections = re.split(
@@ -2822,10 +3137,15 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             self.opt_calcfc.setChecked(True)
         if _read_setting("geom", "maxiter", geom_text):
             self.iter256_chk.setChecked(True)
+        self._kept_constraints = {"constraints": [], "scan": []}
         for name, _header, units in orca_blocks.iter_blocks(route):
-            for unit in units or [] if name == "geom" else []:
-                for row in (_read_constraints(unit) or ([], []))[0]:
+            for unit in units or []:
+                found = _read_constraints(unit) if name == "geom" else None
+                if found is None:
+                    continue
+                for row in found[0]:
                     self._add_parsed_constraint(*row)
+                self._kept_constraints[unit[0].split()[0].lower()] += found[1]
 
         # Post-parse: restore Scan job type if any scan entries exist in the table
         # (on_scan_checkbox_state_changed skips this while ui_ready=False)
@@ -2873,12 +3193,31 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         self.constraint_table.setItem(row, 5, create_centered_item(end))
         self.constraint_table.setItem(row, 6, create_centered_item(steps))
 
-        def sync_scan_state():
-            self.on_scan_checkbox_state_changed(row, chk_scan)
+        chk_scan.setChecked(is_scan)
+        OrcaKeywordBuilderDialog._follow_scan_checkbox(
+            self, row, c_type, chk_widget, chk_scan
+        )
+
+    def _follow_scan_checkbox(self, row, c_type, chk_widget, chk_scan):
+        """Let a row's Scan box unlock the cells of the row it is in now."""
+        if c_type == "Position":
+            chk_scan.setChecked(False)
+            chk_scan.setEnabled(False)
+            chk_scan.setToolTip("ORCA scans distances, angles and dihedrals only.")
+
+        def sync_scan_state(*_signal_args):
+            here = next(
+                (
+                    r
+                    for r in range(self.constraint_table.rowCount())
+                    if self.constraint_table.cellWidget(r, 3) is chk_widget
+                ),
+                row,
+            )
+            self.on_scan_checkbox_state_changed(here, chk_scan)
             self.update_preview()
 
         chk_scan.stateChanged.connect(sync_scan_state)
-        chk_scan.setChecked(is_scan)
         sync_scan_state()
 
     def on_scan_checkbox_state_changed(self, row, chk_scan):
@@ -3298,11 +3637,13 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             "CalcFC",
             "CalcHess",
         }:
-            self.job_type.setCurrentText(
-                "Transition State Opt (OptTS)"
-                if keyword == "CalcHess"
-                else "Optimization Only (Opt)"
-            )
+            if keyword == "CalcHess":
+                self.job_type.setCurrentText("Transition State Opt (OptTS)")
+            elif "Opt" not in self.job_type.currentText():
+                self.job_type.setCurrentText("Optimization Only (Opt)")
+            if keyword.endswith("Opt"):
+                for box in (self.opt_tight, self.opt_verytight, self.opt_loose):
+                    box.setChecked(False)
             getattr(
                 self,
                 {
@@ -3327,6 +3668,18 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             if self.method_name.isEditable():
                 self.method_name.setEditText(keyword)
             applied_to_control = True
+        elif category == "Basis Sets" and (
+            "/" in keyword or keyword.casefold() == "autoaux"
+        ):
+            # A fitting basis goes beside the orbital basis, not in its place.
+            index = self.aux_basis.findText(keyword, Qt.MatchFlag.MatchFixedString)
+            if index >= 0:
+                self.aux_basis.setCurrentIndex(index)
+                self.update_preview()
+                applied_to_control = any(
+                    t.casefold() == keyword.casefold()
+                    for t in _bang_tokens(self.preview_str)
+                )
         elif category == "Basis Sets":
             self.basis_set.setCurrentText(keyword)
             if self.basis_set.isEditable():
@@ -3349,6 +3702,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 "SloppySCF": "scf_sloppy",
                 "LooseSCF": "scf_loose",
                 "NormalSCF": "scf_normal",
+                "StrongSCF": "scf_strong",
                 "TightSCF": "scf_tight",
                 "VeryTightSCF": "scf_verytight",
                 "ExtremeSCF": "scf_extreme",
@@ -3356,7 +3710,12 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 "VerySlowConv": "scf_veryslowconv",
             }
             if keyword in controls:
-                getattr(self, controls[keyword]).setChecked(True)
+                # One threshold and one damping keyword at a time.
+                threshold = keyword.endswith("SCF")
+                for other, name in controls.items():
+                    box = getattr(self, name, None)
+                    if box is not None and other.endswith("SCF") == threshold:
+                        box.setChecked(other == keyword)
                 applied_to_control = True
             elif self.grid_combo.findText(keyword) >= 0:
                 self.grid_combo.setCurrentText(keyword)
@@ -3378,7 +3737,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 "ZFS": "zfs_chk",
                 "Polarizability": "pol_chk",
                 "Hyperpol": "hyperpol_chk",
-                "UKS": "bs_chk",
+                "BrokenSym": "bs_chk",
             }
             if keyword == "NMR":
                 self.job_type.setCurrentText("NMR")
@@ -3402,6 +3761,10 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                     self.tddft_triplets.setChecked(True)
                 applied_to_control = True
 
+        elif keyword == "FOD":
+            self.fod_chk.setChecked(True)
+            applied_to_control = True
+
         if not applied_to_control:
             self._add_search_keyword(keyword)
         self.update_preview()
@@ -3414,6 +3777,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         super().closeEvent(event)
 
     def accept(self):
+        self._finish_method_typing()
         self.disable_picking()
         super().accept()
 

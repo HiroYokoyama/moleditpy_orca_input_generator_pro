@@ -81,6 +81,73 @@ def _modern_method_or_basis(token):
     return token
 
 
+# "CPCM(Water)", "SMD(1-Octanol)" ...: one of these per input.
+_SOLVENT_KEYWORD = re.compile(r"(CPCM|SMD|ALPB|CPC)\((.+)\)", re.IGNORECASE)
+
+# Orbital basis sets the ORCA manual lists a "/C" fitting set for, and those
+# whose fitting set is called "-MP2Fit".
+_BASES_WITH_AUX_C = re.compile(
+    r"def2-(?:SVP|TZVPP?|QZVPP)D?"
+    r"|(?:aug-)?cc-pV[DTQ56]Z"
+    r"|(?:aug-)?cc-pwCV[DTQ5]Z"
+    r"|(?:aug-)?cc-p(?:wC)?V[DTQ]Z-PP",
+    re.IGNORECASE,
+)
+_BASES_WITH_MP2FIT = re.compile(
+    r"cc-pC?V[DTQ]Z-F12|cc-pV[DTQ]Z-PP-F12", re.IGNORECASE
+)
+
+# Methods with an RI correlation step: DLPNO, bt-PNO and HFLD, RI-MP2 and its
+# relatives, the ".../RI" F12 methods, and double hybrids.
+_NEEDS_AUX_C = re.compile(
+    r"(?:.*-)?D?LPNO-|bt-PNO-|HFLD$"
+    r"|(?:.*-)?RI-.*(?:MP2|CEPA|PLYP)|RIJK-?.*MP2|.*/RI$"
+    r"|.*2[A-Z]*-?PLYP|(?:rev)?(?:DSD|DOD)-|PWPB95|.*Pr2SCAN\d"
+    r"|.*QIDH|.*0-?DH$|.*PP86|(?:LibXC\()?wB97X-2",
+    re.IGNORECASE,
+)
+
+
+def _correlation_aux_basis(basis):
+    """The fitting basis for the correlation part that belongs to *basis*."""
+    if _BASES_WITH_AUX_C.fullmatch(basis):
+        return f"{basis}/C"
+    if _BASES_WITH_MP2FIT.fullmatch(basis):
+        return f"{basis}-MP2Fit"
+    return "AutoAux"
+
+
+def _gives_aux_c(keyword):
+    keyword = keyword.casefold()
+    return keyword.endswith(("/c", "-mp2fit")) or keyword == "autoaux"
+
+
+def _kept_keywords(dialog):
+    """Keywords of the route that have no control of their own."""
+    return list(getattr(dialog, "_search_extra_keywords", [])) + list(
+        getattr(dialog, "_route_passthrough", [])
+    )
+
+
+def _user_gave_aux_c(dialog):
+    """True when a kept keyword or a %basis block already sets the AuxC slot."""
+    if any(_gives_aux_c(keyword) for keyword in _kept_keywords(dialog)):
+        return True
+    texts = list(getattr(dialog, "_route_passthrough_blocks", []))
+    if hasattr(dialog, "blocks_edit"):
+        texts += [dialog.get_blocks(), dialog.get_post_blocks()]
+    return any(
+        name == "basis"
+        and any(
+            re.search(r"\bAuxC\b", line.split("#", 1)[0], re.IGNORECASE)
+            for unit in units or []
+            for line in unit
+        )
+        for text in texts
+        for name, _header, units in orca_blocks.iter_blocks(text)
+    )
+
+
 def _compute_route_residual(dialog, route):
     """Record what *route* has that the rebuilt route (preview_str) lost.
 
@@ -93,7 +160,14 @@ def _compute_route_residual(dialog, route):
     rebuilt = getattr(dialog, "preview_str", "") or ""
 
     have = {t.upper() for t in _bang_tokens(rebuilt)}
+    solvents = [t for t in _bang_tokens(route) if _SOLVENT_KEYWORD.fullmatch(t)]
+    solvent_written = any(_SOLVENT_KEYWORD.fullmatch(t) for t in have)
     for token in _bang_tokens(route):
+        # One solvent only: the one the control writes, else the last typed.
+        if token in solvents and (solvent_written or token != solvents[-1]):
+            continue
+        if token.upper() == "SMD" and solvents and solvent_written:
+            continue  # "CPCM(X) SMD" is written as SMD(X)
         if token.upper() in ("CALCFC", "CALCHESS") and "Calc_Hess true" in rebuilt:
             continue
         if token.upper() in _LEGACY_ROUTE_TOKENS:
@@ -104,10 +178,13 @@ def _compute_route_residual(dialog, route):
             dialog._route_passthrough.append(token)
 
     rebuilt_units = {}
+    rebuilt_settings = {}
     for name, header, units in orca_blocks.iter_blocks(rebuilt):
         keys = rebuilt_units.setdefault(name, set())
         for unit in units if units is not None else [[header]]:
             keys.add(orca_blocks.unit_key(unit))
+            if units is not None and len(unit) == 1:
+                rebuilt_settings.setdefault(name, []).append(unit[0])
 
     for name, header, units in orca_blocks.iter_blocks(route):
         keys = rebuilt_units.get(name, set())
@@ -115,7 +192,19 @@ def _compute_route_residual(dialog, route):
             if orca_blocks.unit_key([header]) not in keys:
                 dialog._route_passthrough_blocks.append(header.strip())
             continue
-        missing = [u for u in units if orca_blocks.unit_key(u) not in keys]
+        missing = []
+        for unit in units:
+            if len(unit) == 1:
+                # "nroots 20 dosoc true": NRoots has a control. Kept here, the
+                # old value would win over a new one set there.
+                rest = orca_blocks.without_settings(
+                    unit[0], rebuilt_settings.get(name, [])
+                )
+                if rest != unit[0] and not orca_blocks.unit_key([rest]):
+                    continue
+                unit = [rest]
+            if orca_blocks.unit_key(unit) not in keys:
+                missing.append(unit)
         if missing:
             body = "\n".join(line for unit in missing for line in unit)
             dialog._route_passthrough_blocks.append(f"%{name}\n{body}\nend")
@@ -1770,6 +1859,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         self.update_ui_state()
 
         route_parts = ["!"]
+        autoaux_for_j = False  # AutoAux stands in for the chosen Def2/J
 
         # Method / Basis
         method = self.method_name.currentText()
@@ -1791,27 +1881,54 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 if cabs != "None":
                     route_parts.append(cabs)
 
+            # RI-MP2, DLPNO and double hybrids stop without a fitting basis for
+            # the correlation part; ORCA has no default for it.
+            aux = self.aux_basis.currentText()
+            user_aux_c = _user_gave_aux_c(self)
+            aux_c = ""
+            if (
+                aux != "None"
+                and not user_aux_c
+                and basis.strip()
+                and "/" not in basis
+                and basis.casefold() != "autoaux"
+                and any(
+                    _NEEDS_AUX_C.match(keyword)
+                    for keyword in [method, *_kept_keywords(self)]
+                )
+            ):
+                aux_c = (
+                    "AutoAux" if aux == "AutoAux" else _correlation_aux_basis(basis)
+                )
+
             # RIJCOSX / RI
             if self.rijcosx.isEnabled() and self.rijcosx.isChecked():
-                aux = self.aux_basis.currentText()
                 if "Wavefunction" in mtype:
                     route_parts.append("RI")
                     # Def2/J and Def2/JK are Coulomb-only auxiliaries — wrong for WF RI
                     # correlation. Use exact comparison so "Auto (Def2/J, etc)" falls
-                    # through to ORCA's default rather than being mapped to AutoAux.
+                    # through to aux_c below rather than being mapped to AutoAux.
                     if aux in ("Def2/J", "Def2/JK"):
-                        route_parts.append("AutoAux")
+                        if not user_aux_c:
+                            route_parts.append("AutoAux")
                     elif aux == "AutoAux":
                         route_parts.append("AutoAux")
-                    # "Auto (Def2/J, etc)" or "None" → let ORCA pick its default
+                    # "Auto (Def2/J, etc)" or "None" → ORCA's default for the SCF
                 else:
                     route_parts.append("RIJCOSX")
-                    if "Def2/JK" in aux:
+                    if aux_c == "AutoAux":
+                        pass  # written below; it covers the SCF part too
+                    elif "Def2/JK" in aux:
                         route_parts.append("Def2/JK")
                     elif "Def2/J" in aux:
                         route_parts.append("Def2/J")
                     elif "AutoAux" in aux:
                         route_parts.append("AutoAux")
+            if aux_c and "AutoAux" not in route_parts:
+                route_parts.append(aux_c)
+            autoaux_for_j = bool(
+                aux_c and aux != "AutoAux" and "AutoAux" in route_parts
+            )
 
         # Job Type and Opt Options
         job_txt = self.job_type.currentText()
@@ -1986,9 +2103,13 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         if self.moread_chk.isChecked():
             route_parts.append("MOREAD")
 
-        for keyword in list(getattr(self, "_search_extra_keywords", [])) + list(
-            getattr(self, "_route_passthrough", [])
-        ):
+        for keyword in _kept_keywords(self):
+            if autoaux_for_j and keyword.casefold() in ("def2/j", "def2/jk"):
+                continue
+            if _SOLVENT_KEYWORD.fullmatch(keyword) and any(
+                _SOLVENT_KEYWORD.fullmatch(part) for part in route_parts
+            ):
+                continue  # the control's solvent replaces a kept one
             if (
                 OrcaKeywordBuilderDialog._extra_family(keyword) == "pno"
                 and not self.pno_preset.isEnabled()
@@ -2181,6 +2302,8 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
 
         found_method = False
         found_basis = False
+        solvents = [t for t in tokens if _SOLVENT_KEYWORD.fullmatch(t)]
+        bare_smd = any(t.upper() == "SMD" for t in tokens)
         self.method_name.setCurrentText("")
         self.basis_set.setCurrentText("")
 
@@ -2278,9 +2401,10 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 self.freq_raman.setChecked(True)
 
             # 5. Solvation
-            if "(" in tu and any(x in tu for x in ["CPCM", "SMD", "ALPB"]):
-                s_model = tu.split("(")[0]
-                s_name = t.split("(")[1].split(")")[0]
+            solvent_match = _SOLVENT_KEYWORD.fullmatch(t)
+            if solvent_match and t == solvents[-1]:
+                s_model = solvent_match[1].upper()
+                s_name = solvent_match[2]
                 # ALPB has no such solvent: keep the token as typed
                 # rather than load it into a combination ORCA refuses.
                 if s_model == "ALPB" and s_name.upper() in {
@@ -2288,22 +2412,24 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 }:
                     continue
 
-                if s_model == "CPCM":
-                    self.solv_model.setCurrentText("CPCM")
-                elif s_model == "SMD":
-                    self.solv_model.setCurrentText("SMD")
-                elif s_model == "ALPB":
-                    self.solv_model.setCurrentText("ALPB")
+                if s_model == "CPC":
+                    if s_name.upper() == "WATER":
+                        self.solv_model.setCurrentText("CPC(Water) (Short)")
+                    continue
+                if s_model == "CPCM" and bare_smd:
+                    # ORCA 5 legacy format was "CPCM(X) SMD"; recognise it
+                    s_model = "SMD"
+                self.solv_model.setCurrentText(s_model)
 
                 for i in range(self.solvent.count()):
                     if self.solvent.itemText(i).upper() == s_name.upper():
                         self.solvent.setCurrentIndex(i)
                         break
-            elif tu == "CPC(WATER)":
-                self.solv_model.setCurrentText("CPC(Water) (Short)")
-            elif tu == "SMD":
-                # Bare SMD — ORCA 5 legacy format was "CPCM(X) SMD"; recognise it
-                self.solv_model.setCurrentText("SMD")
+                else:
+                    # ORCA knows many more solvents than the list. Left out,
+                    # the one selected before would be written as a second one.
+                    self.solvent.addItem(s_name)
+                    self.solvent.setCurrentText(s_name)
 
             # 6. Dispersion
             _disp_names = {
@@ -2447,6 +2573,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
         # 2. Parse Blocks (%geom, %tddft)
         # Split by % to get blocks (e.g. ['! ...', '%geom ...', '%scf ...'])
         block_sections = re.split(r"(?=%[a-zA-Z])", route)
+        tddft_text = ""  # all %tddft blocks: Apply can leave a second one
         for section in block_sections:
             section = section.strip()
             if not section.startswith("%"):
@@ -2480,15 +2607,16 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
                 ir = re.search(r"IRoot\s+(\d+)", bcontent, re.IGNORECASE)
                 if ir:
                     self.tddft_iroot.setValue(int(ir.group(1)))
+                tddft_text += "\n" + bcontent
                 self.tddft_triplets.setChecked(
-                    re.search(r"\bTriplets\s+true\b", bcontent, re.IGNORECASE)
+                    re.search(r"\bTriplets\s+true\b", tddft_text, re.IGNORECASE)
                     is not None
                 )
                 # ORCA's default is TDA on: only an explicit "TDA false"
                 # means full TDDFT. Reading absence as false would rewrite
                 # the block as "TDA false" and change the method.
                 self.tddft_tda.setChecked(
-                    re.search(r"\bTDA\s+false\b", bcontent, re.IGNORECASE) is None
+                    re.search(r"\bTDA\s+false\b", tddft_text, re.IGNORECASE) is None
                 )
 
             elif bname == "scf":
@@ -2709,6 +2837,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             "%-blocks placed after the coordinates, e.g. %eprnmr ... end"
         )
         for edit in (self.blocks_edit, self.post_blocks_edit):
+            edit.textChanged.connect(self.update_preview)  # may set AuxC
             edit.setAcceptRichText(False)
         self.block_text_tabs.addTab(self.blocks_edit, "Pre-Coord")
         self.block_text_tabs.addTab(self.post_blocks_edit, "Post-Coord")

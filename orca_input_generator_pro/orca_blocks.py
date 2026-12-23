@@ -31,11 +31,30 @@ SUBBLOCK_KEYWORDS = {
     "newauxjgto",
     "newauxcgto",
     "newauxjkgto",
+    "newauxgto",
     "newblock",
     "ptsettings",
+    "qmatoms",
+    "activeatoms",
+}
+
+# Sub-blocks that hold plain entries only, so an "end" after the last entry on
+# a line ("{ B 0 1 C } end") closes them. The others hold groups with their own.
+_ENTRY_SUBBLOCKS = SUBBLOCK_KEYWORDS - {
+    "definition",
+    "fragments",
+    "coords",
+    "newblock",
 }
 
 _BOUNDARY_PREFIXES = ("%", "*", "!", "$")
+
+# A comment runs to the end of the line, or to a second "#" before an 'end'.
+_QUOTED_OR_COMMENT = re.compile(
+    r'"[^"]*"|#(?:.*#(?=\s*(?:end\s*)+$)|.*)', re.IGNORECASE
+)
+_NUMBERED_GROUP = re.compile(r"\b\d+\s*\{[^{}]*\}\s*end\b", re.IGNORECASE)
+_WORD = re.compile(r"[^\s{}]+")
 
 
 def block_name(stripped):
@@ -62,27 +81,80 @@ def is_single_line_directive(stripped):
     return rest[0] in "\"'" or re.match(r"^[+-]?\d", rest) is not None
 
 
-def one_liner_body(stripped):
-    """'maxiter 200' for '%scf maxiter 200 end', else None."""
-    m = re.match(r"^%\w+\s+(.*?)\s+end\b(.*)$", stripped, re.IGNORECASE | re.DOTALL)
-    if not m:
-        return None
-    return m.group(1)
+def _masked(line):
+    """*line* with comments and quoted text blanked, every column kept."""
+    return _QUOTED_OR_COMMENT.sub(lambda m: " " * len(m[0]), line)
+
+
+def _advance(stack, line):
+    """Follow the sub-blocks *line* opens and closes on *stack*.
+
+    Returns the matches of every 'end' that closes none of them: the end of the
+    block itself, or of an inline group this module does not know by name.
+    """
+    code = _NUMBERED_GROUP.sub(lambda m: " " * len(m[0]), _masked(line))
+    words = list(_WORD.finditer(code))
+    ends = [m.start() for m in words if m[0].lower() == "end"]
+    inherited = len(stack)
+    unmatched = []
+    for k, m in enumerate(words):
+        word = m[0].lower()
+        if word == "end":
+            if len(stack) > inherited:
+                stack.pop()
+            elif stack and (len(words) == 1 or stack[-1] in _ENTRY_SUBBLOCKS):
+                stack.pop()
+                inherited -= 1
+            else:
+                unmatched.append(m)
+        elif word in SUBBLOCK_KEYWORDS and (
+            # Elsewhere on a line the word may be a value, unless an 'end'
+            # follows, as in "H 0 0 0 NewGTO "def2-SVP" end".
+            k == 0
+            or words[k - 1][0].lower() == "end"
+            or any(position > m.start() for position in ends)
+        ):
+            stack.append(word)
+    return unmatched
+
+
+def _split_subblocks(line):
+    """*line* cut before every sub-block that follows a finished one.
+
+    "Constraints {...} end Scan ... end" holds two units of a block.
+    """
+    parts = []
+    words = list(_WORD.finditer(_masked(line)))
+    start = 0
+    for k, m in enumerate(words):
+        if k and words[k - 1][0].lower() == "end" and m[0].lower() in SUBBLOCK_KEYWORDS:
+            stack = []
+            if not _advance(stack, line[start : m.start()]) and not stack:
+                parts.append(line[start : m.start()].rstrip())
+                start = m.start()
+    return [*parts, line[start:]]
+
+
+def _header_lines(line):
+    """The text after '%name', as the first line(s) of the block's body.
+
+    ORCA reads a block free-format, so "%cpcm smd true" already holds a setting.
+    A sub-block opened there gets a line of its own.
+    """
+    rest = re.sub(r"^\s*%\w+", "", line).strip()
+    if not rest:
+        return []
+    for m in _WORD.finditer(_masked(rest)):
+        if m[0].lower() in SUBBLOCK_KEYWORDS:
+            before = rest[: m.start()].strip()
+            if before:
+                return [before, rest[m.start() :]]
+            break
+    return [rest]
 
 
 def _is_end(line):
     return line.split("#", 1)[0].strip().lower() == "end"
-
-
-def _opens_subblock(line):
-    s = line.strip()
-    if not s:
-        return False
-    first = s.split()[0].lower()
-    if first not in SUBBLOCK_KEYWORDS:
-        return False
-    # "NewGTO "def2-SVP" end" opens and closes on one line.
-    return re.search(r"\bend\s*$", s, re.IGNORECASE) is None
 
 
 def _later_unindented_end(lines, start):
@@ -96,20 +168,101 @@ def _later_unindented_end(lines, start):
     return False
 
 
+def _final_end(line):
+    """Column of an 'end' that is the last word of *line*, else None."""
+    words = list(_WORD.finditer(_masked(line)))
+    return words[-1].start() if words and words[-1][0].lower() == "end" else None
+
+
+def _nothing_follows(lines, start):
+    """True when the next line with content starts a top-level item, or none does.
+
+    A block that is still open there has no other 'end' to come.
+    """
+    for line in lines[start:]:
+        s = line.strip()
+        if s and not s.startswith("#"):
+            return s.startswith(_BOUNDARY_PREFIXES)
+    return True
+
+
+def _end_follows(lines, start):
+    """True when a line ending in 'end' comes before the next top-level item."""
+    for line in lines[start:]:
+        if line.strip().startswith(_BOUNDARY_PREFIXES):
+            return False
+        if _final_end(line) is not None:
+            return True
+    return False
+
+
+def _read_header(lines, start, stack):
+    """Read what stands on the header line itself.
+
+    Returns (body_lines, rest): *rest* is None while the block goes on below,
+    else the text left after the 'end' that closed it on this line.
+    """
+    body = _header_lines(lines[start])
+    ends = []
+    for line in body:
+        ends = _advance(stack, line)
+    if not body or block_name(lines[start].strip()) == "compound":
+        return body, None
+    line = body[-1]
+    code = _masked(line)
+    for m in ends:
+        if code[m.end() :].lstrip().startswith("%"):
+            return body[:-1] + [line[: m.start()].rstrip()], line[m.end() :].strip()
+    final = _final_end(line)
+    if (
+        final is not None
+        and not stack
+        # "%qmmm Embedding {...} end" may go on below: that 'end' was not the
+        # block's when a later one is there before the next block.
+        and (
+            _nothing_follows(lines, start + 1)
+            or (ends and not _end_follows(lines, start + 1))
+        )
+    ):
+        return body[:-1] + [line[:final].rstrip()], ""
+    return body, None
+
+
+def is_one_liner(lines, start):
+    """True for a block that is closed on its header line."""
+    return _read_header(lines, start, [])[1] is not None
+
+
 def read_block(lines, start):
-    """Read the multi-line block whose header is lines[start].
+    """Read the block whose header is lines[start].
 
     Returns (next_index, body_lines) with the closing 'end' consumed and
-    excluded. Sub-blocks keep their own 'end' lines in the body.
+    excluded. Text after '%name' is the first body line. Sub-blocks keep their
+    own 'end' lines in the body. When another block follows a one-line block on
+    the same line, lines[start] is cut to it and next_index is *start*.
     """
-    body = []
-    depth = 0
+    stack = []
+    body, rest = _read_header(lines, start, stack)
+    if rest is not None:
+        if rest:
+            lines[start] = rest
+            return start, body
+        return start + 1, body
+    free_text = block_name(lines[start].strip()) == "compound"
     i = start + 1
     while i < len(lines):
         line = lines[i]
         if _is_end(line):
-            if depth > 0:
-                depth -= 1
+            if stack:
+                closed = stack.pop()
+                if (
+                    closed != "%"
+                    and not stack
+                    and not free_text
+                    and _nothing_follows(lines, i + 1)
+                ):
+                    # No 'end' is left for the block, so this one closes it.
+                    return i + 1, body
                 body.append(line)
                 i += 1
                 continue
@@ -120,12 +273,28 @@ def read_block(lines, start):
                 i += 1
                 continue
             return i + 1, body
-        if _opens_subblock(line) or (
-            line.lstrip().startswith("%")
-            and not is_single_line_directive(line.strip())
-            and one_liner_body(line.strip()) is None
-        ):
-            depth += 1
+        s = line.strip()
+        if s.startswith("%"):
+            if not is_single_line_directive(s):
+                nested = []
+                ends = []
+                for part in _header_lines(line):
+                    ends += _advance(nested, part)
+                if not ends:
+                    stack.append("%")
+                    stack.extend(nested)
+        else:
+            _advance(stack, line)
+            final = _final_end(line)
+            if (
+                final is not None
+                and not stack
+                and not free_text
+                and _nothing_follows(lines, i + 1)
+            ):
+                # The block's own 'end' stands behind its last setting.
+                body.append(line[:final].rstrip())
+                return i + 1, body
         body.append(line)
         i += 1
     return i, body
@@ -140,22 +309,17 @@ def body_units(body_lines):
         if not line.strip():
             i += 1
             continue
-        if _opens_subblock(line):
-            unit = [line]
-            depth = 1
-            i += 1
-            while i < len(body_lines) and depth > 0:
-                inner = body_lines[i]
-                unit.append(inner)
-                if _is_end(inner):
-                    depth -= 1
-                elif _opens_subblock(inner):
-                    depth += 1
-                i += 1
-            units.append(unit)
-            continue
-        units.append([line])
+        *finished, line = _split_subblocks(line)
+        units.extend([part] for part in finished)
+        stack = []
+        _advance(stack, line)
+        unit = [line]
         i += 1
+        while i < len(body_lines) and stack:
+            unit.append(body_lines[i])
+            _advance(stack, body_lines[i])
+            i += 1
+        units.append(unit)
     return units
 
 
@@ -177,19 +341,38 @@ def iter_blocks(text):
             yield name, lines[i], None
             i += 1
             continue
-        inline = one_liner_body(s)
-        if inline is not None:
-            yield name, lines[i], [[inline]]
-            i += 1
-            continue
         header = lines[i]
         i, body = read_block(lines, i)
         yield name, header, body_units(body)
 
 
+def has_atom_numbers(text):
+    """True when a block in *text* names atoms by number (constraints, scan ...)."""
+    for _name, _header, units in iter_blocks(text or ""):
+        for unit in units or []:
+            code = "\n".join(_masked(line) for line in unit)
+            if re.search(r"\{[^{}]*\d[^{}]*\}|^\s*scan\b", code, re.IGNORECASE):
+                return True
+    return False
+
+
 def unit_key(unit):
-    """Whitespace- and case-insensitive identity of a block unit."""
-    return re.sub(r"\s+", "", "\n".join(unit)).lower()
+    """Identity of a block unit: case, whitespace and comments do not count."""
+    code = "\n".join(
+        _QUOTED_OR_COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else "", line)
+        for line in unit
+    )
+    return re.sub(r"\s+", "", code).lower()
+
+
+def without_settings(line, settings):
+    """*line* without the *settings* ("NRoots 20", "TDA false") it holds."""
+    for setting in settings:
+        words = r"\s+".join(re.escape(word) for word in setting.split())
+        found = re.search(rf"(?<!\S){words}(?!\S)", _masked(line), re.IGNORECASE)
+        if words and found:
+            line = line[: found.start()].rstrip() + line[found.end() :]
+    return line
 
 
 class BlockTemplate(NamedTuple):
@@ -239,7 +422,7 @@ BLOCK_TEMPLATES = (
     BlockTemplate('%docker ... end', 'Host-guest docking (GFN-xTB/FF)', '%docker\n  Guest "guest.xyz"          # guest structure file (charge/mult on comment line)\n  # DockLevel Normal          # Screening / Quick / Normal / Complete\n  # NRepeatGuest 1            # dock the guest this many times\n  # FixHost   true            # freeze the host geometry\nend\n', target='pre', min_version=OrcaVersion.V6),
     BlockTemplate('%solvator ... end', 'Explicit solvent placement (needs ALPB(solvent))', '%solvator\n  NSolv       3               # number of explicit solvent molecules\n  # ClusterMode Docking       # Docking (default) / Stochastic\n  # FixSolute false           # solute is frozen by default\n  # SolventFile "solvent.xyz" # custom solvent instead of ALPB library\nend\n', target='pre', min_version=OrcaVersion.V6),
     BlockTemplate('%method (GPU)', 'GPU acceleration for RIJK SCF (NVIDIA, Linux)', '%method\n  UseGPU true   # ORCA 7 GPU acceleration (cuEST); RIJK SCF only, not RIJ\n                # needs RI-JK in the route, e.g. ! PBE0 def2-SVP RI-JK\n                # range-separated hybrids give wrong energies with UseGPU\nend\n', target='pre', min_version=OrcaVersion.V7),
-    BlockTemplate('%compound ... EndRun', 'Multi-step job (replaces $new_job)', '# Multi-step job (ORCA 6 %Compound replaces deprecated $new_job)\n%Compound\nNew_Step                              # --- Step 1: Geometry opt ---\n  ! B3LYP def2-SVP Opt TightSCF\n  * xyzfile 0 1 start.xyz\nStep_End\nRead_Geom(1);                         # geometry from step 1\n\nNew_Step                              # --- Step 2: Single-point ---\n  ! DLPNO-CCSD(T) def2-TZVP TightSCF\nStep_End\nEnd\n', target='pre', min_version=OrcaVersion.V6),
+    BlockTemplate('%compound ... EndRun', 'Multi-step job (replaces $new_job)', '# Multi-step job (ORCA 6 %Compound replaces deprecated $new_job)\n%Compound\nNew_Step                              # --- Step 1: Geometry opt ---\n  ! B3LYP def2-SVP Opt TightSCF\n  * xyzfile 0 1 start.xyz\nStep_End\nRead_Geom(1);                         # geometry from step 1\n\nNew_Step                              # --- Step 2: Single-point ---\n  ! DLPNO-CCSD(T) def2-TZVP def2-TZVP/C TightSCF\nStep_End\nEnd\n', target='pre', min_version=OrcaVersion.V6),
     BlockTemplate('%basis ... end', 'Global and per-element basis overrides', '%basis\n  Basis      "def2-TZVP"               # global basis override\n  # AuxBasis "def2/J"                  # global auxiliary basis\n  # NewGTO  26 "def2-TZVP" end         # element-specific (Fe here)\n  # NewAuxGTO 26 "def2/J" end\nend\n'),
     BlockTemplate('%cpcm ... end', 'Continuum dielectric and refractive index', '%cpcm\n  Epsilon    80.4    # dielectric constant (80.4 = water, 37.5 = DMSO, 8.93 = DCM)\n  Refrac     1.33    # refractive index  (1.33 = water)\n  # SurfType Gaussian\nend\n'),
     BlockTemplate('%rel ... end', 'Relativistic Hamiltonian (DKH/ZORA)', '%rel\n  method DKH          # DKH / ZORA / ZORA-4\n  order  2            # 2 = DKH2 (standard)\n  # UseSOCS true      # spin-orbit for ZORA/DKH geometry opt\nend\n'),

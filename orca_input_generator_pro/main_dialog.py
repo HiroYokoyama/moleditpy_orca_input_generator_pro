@@ -4,6 +4,7 @@ import math
 import os
 import re
 
+from PySide6 import QtCore
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
@@ -575,7 +576,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         sj_kw_group = QGroupBox("Simple Input Line (!)")
         sj_kw_layout = QVBoxLayout()
         self.second_job_keywords = QTextEdit()
-        self.second_job_keywords.setPlainText("! DLPNO-CCSD(T) def2-TZVP TightSCF")
+        self.second_job_keywords.setPlainText("! DLPNO-CCSD(T) def2-TZVP def2-TZVP/C TightSCF")
         self.second_job_keywords.setFixedHeight(60)
         self.second_job_keywords.textChanged.connect(self.update_preview)
         sj_kw_layout.addWidget(self.second_job_keywords)
@@ -985,7 +986,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             self.oniom_custom_basis_edit.setText(p["oniom_custom_basis"] or "")
         if "oniom_total_charge" in p:
             self._restore_spin_value(
-                self.oniom_total_charge_spin, p["oniom_total_charge"]
+                self.oniom_total_charge_spin, p["oniom_total_charge"], signed=True
             )
         if "oniom_total_mult" in p:
             self._restore_spin_value(self.oniom_total_mult_spin, p["oniom_total_mult"])
@@ -1099,6 +1100,72 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         )
         self.save_presets_to_file()
 
+    def _molecule_state(self):
+        """What the input takes from the host's molecule, to notice an edit."""
+        mol = self._resolve_live_mol()
+        if not mol:
+            return None
+        try:
+            points = None
+            if mol.GetNumConformers():
+                conf = mol.GetConformer()
+                positions = [conf.GetAtomPosition(i) for i in range(mol.GetNumAtoms())]
+                points = [(p.x, p.y, p.z) for p in positions]
+            return points, _charge_signature(mol)
+        except Exception as _e:
+            logging.warning("Could not read the molecule's state: %s", _e)
+            return None
+
+    def follow_molecule(self):
+        """Rebuild when the molecule was edited: nothing tells the dialog.
+
+        Text that was edited by hand or loaded stays as it is.
+        """
+        if (
+            not getattr(self, "ui_ready", False)
+            or getattr(self, "_text_override", False)
+            or getattr(self, "_project_detached", False)
+        ):
+            return
+        state = self._molecule_state()
+        if state is not None and state != getattr(self, "_built_state", None):
+            self.update_preview()
+
+    def event(self, event):
+        """Coming back from the main window: show the molecule as it is now."""
+        handled = super().event(event)
+        if event.type() == QtCore.QEvent.Type.WindowActivate and self.isVisible():
+            self.follow_molecule()
+        return handled
+
+    def _show_atom_number_note(self):
+        """Point out atom numbers that were written for a molecule with other atoms."""
+        if not self.mol:
+            return
+        numbered = [
+            text
+            for text in (
+                self.keywords_edit.toPlainText(),
+                self.adv_edit.toPlainText(),
+                self.post_adv_edit.toPlainText(),
+                self.second_job_adv.toPlainText(),
+            )
+            if orca_blocks.has_atom_numbers(text)
+        ]
+        if self.oniom_enable.isChecked() and self.oniom_qm_atoms:
+            numbered.append(sorted(self.oniom_qm_atoms))
+        atoms = [(number, symbol) for number, _, _, symbol in _charge_signature(self.mol)]
+        if numbered != getattr(self, "_numbered", None):
+            self._numbered = numbered
+            self._numbered_atoms = atoms
+        if numbered and atoms != self._numbered_atoms:
+            self.input_notice.setText(
+                "The atoms changed after atom numbers (constraints, scan, "
+                "fragments or QM atoms) were written. Check that they still "
+                "fit this molecule."
+            )
+            self.input_notice.show()
+
     def _refresh_charge_mult_if_molecule_changed(self):
         """Recompute charge/mult when the live molecule is no longer the one
         they were derived from.
@@ -1114,8 +1181,25 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         except Exception as _e:
             logging.warning("charge signature failed: %s", _e)
             return
-        if signature != getattr(self, "_charge_signature", None):
-            self.calc_initial_charge_mult()
+        oniom_on = (
+            getattr(self, "oniom_enable", None) is not None
+            and self.oniom_enable.isChecked()
+        )
+        if signature == getattr(self, "_charge_signature", None) and (
+            oniom_on or not getattr(self, "_main_spins_outdated", False)
+        ):
+            return
+        if oniom_on:
+            # The main spins describe the QM region here; what the molecule
+            # says is the charge and multiplicity of the whole system.
+            self._charge_signature = signature
+            self._main_spins_outdated = True  # read again once ONIOM is off
+            self.oniom_total_charge_spin.setValue(sum(atom[1] for atom in signature))
+            self.oniom_total_mult_spin.setValue(1 + sum(atom[2] for atom in signature))
+            return
+        self._main_spins_outdated = False
+        self._oniom_totals_seeded = False  # the totals were those of other atoms
+        self.calc_initial_charge_mult()
 
     def update_preview(self):
         if not getattr(self, "ui_ready", False):
@@ -1154,8 +1238,10 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             p["oniom_qm_atoms"] = sorted(self.oniom_qm_atoms)
 
         self._current_content = self.generate_input_content()
+        self._built_state = self._molecule_state()
         if hasattr(self, "input_settings_widget"):
             self._write_generated_preview(self._current_content)
+            self._show_atom_number_note()
         else:
             self.preview_text.setText(self._current_content)
         self._update_title()
@@ -1243,8 +1329,8 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         # Legacy stub
         self.update_preview()
 
-    def save_file(self):
-        # 1. 座標データの取得 (Check for error first)
+    def _refuse_failed_coordinates(self):
+        """True, with the reason shown, when no coordinates can be generated."""
         coord_style = self.coord_format_combo.currentText()
         if (
             getattr(self, "_text_override", False)
@@ -1262,6 +1348,13 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         if any("Error" in line for line in lines):
             err = "\n".join(line for line in lines if "Error" in line)
             QMessageBox.critical(self, "Error", f"Coordinate Generation Failed:\n{err}")
+            return True
+        return False
+
+    def save_file(self):
+        self.follow_molecule()
+        # 1. 座標データの取得 (Check for error first)
+        if self._refuse_failed_coordinates():
             return
 
         # 2. ファイル保存ダイアログ
@@ -1355,9 +1448,14 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
 
     def submit_to_cluster(self):
         """Hand the saved .inp to Job Manager. Saves first when needed."""
+        OrcaSetupDialogPro.follow_molecule(self)
         if self.current_inp_file is None or self._is_modified():
             self.save_file()
-        if not self.current_inp_file or not os.path.isfile(self.current_inp_file):
+        if (
+            not self.current_inp_file
+            or not os.path.isfile(self.current_inp_file)
+            or self._is_modified()  # an earlier file, not what the window shows
+        ):
             return  # the user cancelled the save dialog
         name = os.path.splitext(os.path.basename(self.current_inp_file))[0]
         if not cluster_link.submit_to_cluster(
@@ -1945,7 +2043,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             if (
                 stripped.startswith("%")
                 and not orca_blocks.is_single_line_directive(stripped)
-                and orca_blocks.one_liner_body(stripped) is None
+                and not orca_blocks.is_one_liner(lines, idx)
             ):
                 idx, _body = orca_blocks.read_block(lines, idx)
                 continue
@@ -2023,22 +2121,13 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
                     i += 1
                     continue
                 if s.startswith("%"):
-                    # One-liner
-                    m_single = re.match(r"^%(\w+)\s+(.*)\s+end", s, re.IGNORECASE)
-                    if m_single:
-                        bname = m_single.group(1).lower()
-                        if bname not in blocks:
-                            blocks[bname] = []
-                        blocks[bname].append(m_single.group(2))
-                        i += 1
-                        continue
-                    # Multi-liner
                     m_start = re.match(r"^%(\w+)", s, re.IGNORECASE)
                     if m_start:
                         bname = m_start.group(1).lower()
                         if bname not in blocks:
                             blocks[bname] = []
-                        # Sub-blocks (Constraints ... end) are tracked by
+                        # Text after "%name" belongs to the block, and
+                        # sub-blocks (Constraints ... end) are tracked by
                         # name, so their "end" closes them whatever its
                         # indentation.
                         i, body = orca_blocks.read_block(zone_lines, i)
@@ -2077,12 +2166,20 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
             filtered = []
             for line in lines:
                 m = re.match(
-                    r"^\s*(" + "|".join(d_keys) + r")\b\s+(.*)$", line, re.IGNORECASE
+                    r"^(\s*(" + "|".join(d_keys) + r")\b\s+(?:=\s*)?\S+)(.*)$",
+                    line,
+                    re.IGNORECASE,
                 )
-                if m:
-                    k_map[m.group(1).lower()] = line
-                else:
+                if not m:
                     filtered.append(line)
+                    continue
+                rest = m.group(3).strip()
+                if rest and not rest.startswith("#"):
+                    # "nroots 20 tda false": a later NRoots replaces the first
+                    # setting only.
+                    line = m.group(1)
+                    filtered.append(rest)
+                k_map[m.group(2).lower()] = line
             return list(k_map.values()) + filtered
 
         for bn in final_pre_blocks:
@@ -2224,7 +2321,7 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
         self.second_job_enable.setChecked(data.get("second_job_enabled", False))
         self.second_job_mem_spin.setValue(data.get("second_job_maxcore", 2000))
         self.second_job_keywords.setPlainText(
-            data.get("second_job_keywords", "! DLPNO-CCSD(T) def2-TZVP TightSCF")
+            data.get("second_job_keywords", "! DLPNO-CCSD(T) def2-TZVP def2-TZVP/C TightSCF")
         )
         src = data.get("second_job_coord_src", "")
         if src:
@@ -2418,6 +2515,9 @@ class OrcaSetupDialogPro(QDialog, InputLoadingMixin):
     def _save_current_file(self):
         """Overwrite current_inp_file with the current preview content."""
         if not self.current_inp_file:
+            return
+        self.follow_molecule()
+        if self._refuse_failed_coordinates():
             return
         try:
             content = self.preview_text.toPlainText()

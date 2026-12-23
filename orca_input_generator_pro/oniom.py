@@ -27,8 +27,11 @@ CUSTOM_QM2_KEYWORD = "QM/QM2"
 _QM_TOKEN_RE = re.compile(
     r"(?i)\bQM/(?:XTB1?|XTB0|GFN-FF|HF-3C|PBEH-3C|R2SCAN-3C|PM3|AM1|QM2)\b"
 )
+# The "end" of an atom list is passed over; it does not close the block.
 _QMMM_BLOCK_RE = re.compile(
-    r"(?is)%qmmm\b(.*?)(?:^\s*end\s*$|\bEND\s+END\b)", re.MULTILINE
+    r"(?is)%qmmm\b((?:\b(?:QM|Active)ATOMS\b(?:\s*\{[^{}]*\})+\s*end\b|.)*?)"
+    r"(?:^\s*end\s*$|\bEND\s+END\b)",
+    re.MULTILINE,
 )
 _QMATOMS_RE = re.compile(r"(?is)\bQMATOMS\b((?:\s*\{[^{}]*\})+)")
 _CHARGE_TOTAL_RE = re.compile(r"(?i)\bCharge_Total\s+(-?\d+)")

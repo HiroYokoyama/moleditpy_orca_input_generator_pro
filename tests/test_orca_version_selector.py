@@ -85,6 +85,11 @@ class TestVersionAvailability(unittest.TestCase):
         self.assertTrue(entry.available_in(V.V7))
         self.assertEqual(entry.version_label(), "ORCA 6+")
 
+    def test_hf_3c_is_offered_for_every_version(self):
+        entry = _entry("HF-3c")
+        for version in (V.V4, V.V5, V.V6, V.V7):
+            self.assertTrue(entry.available_in(version), version)
+
     def test_orca5_additions(self):
         for keyword in ("D4", "TRAH", "NoTRAH"):
             entry = _entry(keyword)

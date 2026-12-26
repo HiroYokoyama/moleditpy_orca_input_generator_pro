@@ -8,6 +8,16 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 4.4.5 — 2026-12-26
+
+### Added
+
+- `HF-3c` in the method list and in Search, for every ORCA version the builder can target (4 to 7). It could only be typed before.
+
+### Fixed
+
+- An input with `! HF-3c` opened with an empty method box, and with the basis set and dispersion boxes active although HF-3c brings its own. The keyword itself was kept in the input.
+
 ## 4.4.4 — 2026-12-24
 
 What was fixed was checked by reading the inputs that the dialogs write and against the ORCA 6.1 manual; no input was run in ORCA.

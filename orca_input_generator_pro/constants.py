@@ -96,6 +96,7 @@ ALL_ORCA_METHODS = [
     "F12/D-DLPNO-MP2",
     "F12/D-RI-MP2",
     "HF",
+    "HF-3c",
     "kPr2SCAN50",
     "MP2",
     "MP3",
@@ -1058,6 +1059,11 @@ ORCA_SEARCH_CATALOG = [
     KeywordEntry("Methods / Functionals", "MP2", "Second-order Møller-Plesset perturbation theory"),
     KeywordEntry("Methods / Functionals", "RI-MP2", "Resolution-of-identity accelerated MP2"),
     KeywordEntry("Methods / Functionals", "HF", "Hartree-Fock self-consistent field"),
+    KeywordEntry(
+        "Methods / Functionals",
+        "HF-3c",
+        "Fast composite Hartree-Fock with MINIX basis, D3, gCP and SRB corrections",
+    ),
     KeywordEntry(
         "Methods / Functionals",
         "UHF",

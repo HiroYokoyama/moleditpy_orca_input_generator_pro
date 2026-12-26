@@ -1061,6 +1061,18 @@ class TestUpdateUiState3cMethods(unittest.TestCase):
         label = call_args[0][0].lower()
         self.assertIn("built-in", label)
 
+    def test_hf_3c_is_a_3c_method_without_rijcosx(self):
+        dlg = self._run("HF-3c")
+        dlg.basis_set.setEnabled.assert_called_with(False)
+        dlg.dispersion.setEnabled.assert_called_with(False)
+        dlg.rijcosx.setEnabled.assert_called_with(False)
+        self.assertNotIn("built-in", dlg.rijcosx.setText.call_args[0][0])
+
+    def test_hf_3c_is_read_from_a_route(self):
+        for route in ("! HF-3c Opt", "! hf-3c Opt"):
+            dlg = _parse(route)
+            dlg.method_name.setCurrentText.assert_called_with("HF-3c")
+
     def test_3c_disables_dispersion(self):
         dlg = self._run("B97-3c")
         dlg.dispersion.setEnabled.assert_called_with(False)

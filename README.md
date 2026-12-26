@@ -24,7 +24,7 @@ Repo: [https://github.com/HiroYokoyama/moleditpy_orca_input_generator_pro](https
 - **Round-trip Parsing** — open an existing `.inp` file and all settings are restored into the UI
 - **Interactive Constraints & Scans** — click atoms in the MoleditPy 3D viewer to define distance/angle/dihedral constraints or coordinate scans
 - **ONIOM (QM/QM2)** — two-layer subtractive ONIOM: pick the QM region in the 3D viewer (a click adds or removes a whole molecule or a single atom, as in Move Group / Move Selected Atoms), choose a built-in QM2 method (XTB, HF-3C, PM3, …) or a custom one, and the generator writes the `QM/...` keyword plus the `%qmmm` block (`QMATOMS`, `Charge_Total` / `Mult_Total`) for you
-- **22 Block Templates** — one-click insertion of annotated `%block ... end` stubs for every major ORCA block
+- **Block Templates** — one-click insertion of annotated `%block ... end` stubs for every major ORCA block
 - **Job Manager Relay Tag** — tick a box to fill the `* xyzfile` filename with a configurable tag (`[prevfile:.xyz]` by default) instead of a literal filename; the Job Manager plugin resolves it to the real geometry from whichever job you pick when this input is submitted. The tag text is editable and can be saved as the default for new documents
 - **Syntax Highlighting** — `.inp` files get colour-coded keywords, blocks, and resource headers
 - **Session Persistence** — last-used settings are saved and restored between sessions
@@ -126,7 +126,6 @@ editor for the new project.
 | NMR | `NMR` |
 | Vibronic Absorption | `ESD(ABS)` |
 | Vibronic Fluorescence | `ESD(FLUOR)` |
-| Gradient (general) | `Gradient` |
 
 ---
 
@@ -136,18 +135,18 @@ editor for the new project.
 - **GGA**: BLYP, BP86, PBE, revPBE, OLYP, …
 - **Hybrid**: B3LYP, PBE0, TPSSh, B3PW91, CAM-B3LYP, ωB97X-D3, M062X, …
 - **Meta-GGA / meta-Hybrid**: TPSS, M06L, r2SCAN, …
-- **Double Hybrid**: B2PLYP, RI-B2PLYP, PWPB95, …
-- **3c composites**: B97-3c, r2SCAN-3c, HF-3c
+- **Double Hybrid**: B2PLYP, PWPB95, …
+- **3c composites**: B97-3c, r2SCAN-3c
 
 ### Wavefunction
 - HF, MP2, RI-MP2
 - CCSD, CCSD(T)
 - DLPNO-MP2, DLPNO-CCSD(T), DLPNO-CCSD(T1)
 - DLPNO-CCSD(T)-F12 with CABS basis
-- CASSCF, NEVPT2, MRCI, MR-MP2
+- CASSCF, NEVPT2, MRCI
 
 ### Relativistic
-- ZORA, IORA, DKH2, X2C (via `%rel` block)
+- ZORA, DKH2, DKH, X2C (via `%rel` block)
 
 ### PNO Control
 - LoosePNO / NormalPNO / TightPNO
@@ -254,10 +253,10 @@ The plugin generates the correct `%geom Constraints ... end` and `%geom Scan ...
 1. Open a molecule in MoleditPy.
 2. Launch **ORCA Input Generator Pro** from the Plugins menu.
 3. Configure your calculation in the tabbed settings panel.
-4. Review the **Input Preview** on the left — it updates in real time.
+4. Review the **Input Preview** on the right — it updates in real time.
 5. Click **Save ORCA Input File…** to write the `.inp` file.
 
-To load an existing input file: use **Open…** and all settings will be restored from the file.
+To load an existing input file: use **Load Input File...** and all settings will be restored from the file.
 
 ---
 

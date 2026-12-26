@@ -989,6 +989,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             m.upper()
             for m in [
                 "HF",
+                "HF-3c",
                 "MP2",
                 "MP3",
                 "DLPNO-MP2",
@@ -1295,6 +1296,7 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             self.method_name.addItems(
                 [
                     "HF",
+                    "HF-3c",
                     "ROHF",
                     "UHF",
                     "MP2",
@@ -2096,7 +2098,11 @@ class OrcaKeywordBuilderDialog(Dialog3DPickingMixin, QDialog):
             self.rijcosx.setEnabled(False)
             if not typing:
                 self.rijcosx.setChecked(False)
-            self.rijcosx.setText("RIJCOSX (built-in for 3c methods)")
+            self.rijcosx.setText(
+                "RIJCOSX (not used by HF-3c)"
+                if method_text.strip().upper() == "HF-3C"
+                else "RIJCOSX (built-in for 3c methods)"
+            )
         else:
             self.rijcosx.setEnabled(not _ri_is_off(self))
             if "Wavefunction" in mtype and getattr(self, "_wf_rijcosx", False) is True:

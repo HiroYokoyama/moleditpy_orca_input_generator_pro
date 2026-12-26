@@ -761,6 +761,11 @@ class TestRouteNBOAndGrid(unittest.TestCase):
         self.assertIn("B97-3c", r)
         self.assertNotIn("def2-SVP", r)
 
+    def test_hf_3c_no_basis(self):
+        r = _route(_make_dialog(method="HF-3c", basis="def2-SVP"))
+        self.assertIn("HF-3c", r)
+        self.assertNotIn("def2-SVP", r)
+
 
 # ---------------------------------------------------------------------------
 # Tests: get_extra_blocks_text

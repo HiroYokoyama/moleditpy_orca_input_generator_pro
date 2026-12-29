@@ -568,6 +568,7 @@ def molecule_from_rows(rows, charge=0):
     except (RuntimeError, ValueError):
         pass  # Coordinates are still useful when bonding cannot be inferred.
     mol.SetIntProp("_xyz_charge", charge)
+    mol.SetIntProp("_xyz_skip_checks", 1)  # the bond orders are unknown
     mol.UpdatePropertyCache(strict=False)
     return mol
 

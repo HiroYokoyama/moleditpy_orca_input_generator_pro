@@ -4,7 +4,7 @@ import os
 from PySide6.QtWidgets import QMessageBox
 
 PLUGIN_NAME = "ORCA Input Generator Pro"
-PLUGIN_VERSION = "4.4.5"
+PLUGIN_VERSION = "4.4.6"
 PLUGIN_AUTHOR = "HiroYokoyama"
 
 
@@ -102,6 +102,9 @@ def run(mw, input_file=None):
 
     def _display_molecule(loaded):
         if _context is not None:
+            # Bonds from the distances alone: no 3D optimization, as for a plain XYZ
+            if mw is not None:
+                mw.is_xyz_derived = True
             _context.current_molecule = loaded
             _context.enter_3d_viewer_mode()
             _context.set_3d_features_enabled(True)

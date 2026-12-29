@@ -6,11 +6,17 @@ from unittest import mock
 
 import pytest
 
-# Sibling test modules replace sys.modules["rdkit*"] with mocks at import time;
-# conftest stashed the genuine modules under "<name>__real".
-for _name in ("rdkit", "rdkit.Chem", "rdkit.Chem.AllChem", "rdkit.Chem.rdMolTransforms"):
+# Sibling test modules replace sys.modules["rdkit*"] with MagicMock instances;
+# conftest stashed the genuine modules under "<name>__real". Note that
+# hasattr(MagicMock(), "__file__") is True, so check for a real str path.
+for _name in (
+    "rdkit",
+    "rdkit.Chem",
+    "rdkit.Chem.AllChem",
+    "rdkit.Chem.rdMolTransforms",
+):
     _cur = sys.modules.get(_name)
-    if _cur is not None and not hasattr(_cur, "__file__"):
+    if _cur is not None and not isinstance(getattr(_cur, "__file__", None), str):
         _real = sys.modules.get(_name + "__real")
         if _real is not None:
             sys.modules[_name] = _real
@@ -19,8 +25,8 @@ if "rdkit" in sys.modules and "rdkit.Chem" in sys.modules:
 
 pytest.importorskip("PySide6.QtWidgets")
 _rdkit_mod = sys.modules.get("rdkit")
-if _rdkit_mod is None or not hasattr(_rdkit_mod, "__file__"):
-    pytest.importorskip("rdkit.Chem")
+if _rdkit_mod is None or not isinstance(getattr(_rdkit_mod, "__file__", None), str):
+    pytest.skip("requires real RDKit (host app dep)", allow_module_level=True)
 
 import orca_input_generator_pro as plugin  # noqa: E402
 from orca_input_generator_pro import input_loading  # noqa: E402

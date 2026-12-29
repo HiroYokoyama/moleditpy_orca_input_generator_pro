@@ -1,12 +1,26 @@
 """The host must know that the bonds of a loaded input come from the distances."""
 
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
+# Sibling test modules replace sys.modules["rdkit*"] with mocks at import time;
+# conftest stashed the genuine modules under "<name>__real".
+for _name in ("rdkit", "rdkit.Chem", "rdkit.Chem.AllChem", "rdkit.Chem.rdMolTransforms"):
+    _cur = sys.modules.get(_name)
+    if _cur is not None and not hasattr(_cur, "__file__"):
+        _real = sys.modules.get(_name + "__real")
+        if _real is not None:
+            sys.modules[_name] = _real
+if "rdkit" in sys.modules and "rdkit.Chem" in sys.modules:
+    sys.modules["rdkit"].Chem = sys.modules["rdkit.Chem"]
+
 pytest.importorskip("PySide6.QtWidgets")
-pytest.importorskip("rdkit.Chem")
+_rdkit_mod = sys.modules.get("rdkit")
+if _rdkit_mod is None or not hasattr(_rdkit_mod, "__file__"):
+    pytest.importorskip("rdkit.Chem")
 
 import orca_input_generator_pro as plugin  # noqa: E402
 from orca_input_generator_pro import input_loading  # noqa: E402
